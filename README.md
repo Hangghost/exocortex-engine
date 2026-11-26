@@ -57,6 +57,13 @@ recommended answer; it writes the outcome to `contexts/thought_review/` through
 `/exo:content commit` and records where it was handed off. It does not implement anything:
 [docs/exo-discuss.md](docs/exo-discuss.md).
 
+## `/exo:eval`
+
+An operation assessment (should this be automated, and in what form): side effects, script
+versus agent, the form to use; after you confirm, one record in `contexts/thought_review/`
+through `/exo:content commit`. It does not implement anything:
+[docs/exo-eval.md](docs/exo-eval.md).
+
 ## `/exo:decision-ui`
 
 Offline batch decisions: a deterministic renderer turns a queue of items into one
