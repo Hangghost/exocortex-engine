@@ -132,7 +132,7 @@ def unlanded_todos(ctx: Ctx, name: str, base: todo_md.Doc) -> list[dict]:
 
     known = {_todo_id(t) for t in base.todos(include_done=True) if t["state"] != "open" or t["project"] == name}
     out: list[dict] = []
-    for b in day._content_branches(ctx, []):
+    for b in day.content_branches(ctx, []):
         if b["landed"] or not b["past"]:
             continue
         prefix = f"refs/remotes/{ctx.git.remote}/" if b["location"] == "remote" else "refs/heads/"

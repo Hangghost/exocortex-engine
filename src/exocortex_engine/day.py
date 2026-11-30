@@ -147,7 +147,7 @@ def _landed(ctx: Ctx, main_tip: Optional[str], tip: str) -> bool:
     return not [p for p in [*changes, *conflicts] if not is_contexts_index_path(p)]
 
 
-def _content_branches(ctx: Ctx, findings: list[Finding]) -> list[dict[str, Any]]:
+def content_branches(ctx: Ctx, findings: list[Finding]) -> list[dict[str, Any]]:
     main_tip = ctx.git.rev(ctx.main)
     local = {short_ref(r).split("/", 1)[1]: r for r in _refs(ctx, "refs/heads/content/")}
     rprefix = f"refs/remotes/{ctx.git.remote}/content/"
@@ -328,7 +328,7 @@ def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry
     main = _main(ctx)
     tree, per_project = _worktree(ctx)
     findings: list[Finding] = []
-    branches = _content_branches(ctx, findings)
+    branches = content_branches(ctx, findings)
     projects = [
         {"name": name, "status": status, "progress": _progress(ctx, name, per_project.get(name, 0)),
          "milestone": _milestone(ctx, name)}
