@@ -81,6 +81,7 @@ argument-hint: "[<name>]"
   | 確定合併 | −<merged> | |
   | 合計 | <count（頂層）> | |
   <state=absent 的列件數寫「未啟用」、failed 寫「讀取失敗」，不寫 0>
+  <unlanded_todos[] 每筆一行（不列入盤點與合計）：「另有 <count> 條在未落地的 <branch>」；count 為 null 寫「⚠️ <branch> 的待辦讀不到（<note>）」>
 
 📋 盤點（共 <count> 條）
 ## <groups[].title>（<groups[].count>）

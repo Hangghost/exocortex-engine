@@ -35,72 +35,19 @@ GROUP_TODO = "待辦"
 SOURCES = ("roadmap", "next_step", "todo")
 DATED = "📅"
 
-_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
-_BOX = re.compile(r"^\[([ xX])\]\s*")
-_FENCE = re.compile(r"^(```|~~~)")
-_COMMENT = re.compile(r"<!--.*?-->", re.S)
-
 
 # ---- ## 下一步 ----------------------------------------------------------------------
 
 
-def next_steps(body: Optional[str]) -> list[dict]:
-    """Open top-level items of a ``## 下一步`` body: ``[{title, heading, raw}]``.
-
-    An item is a line at column 0 starting with ``-``, ``*``, ``+``, ``N.`` or ``N)``; the
-    indented lines after it are its body (``raw`` keeps them). Left out: checked items
-    (``[x]``), struck ones (``~~…``), placeholders (nothing but an HTML comment), and
-    anything inside a column-0 ``<details>`` block, fenced code or a multi-line comment.
-    ``heading`` is the ``###`` title above the item, if any."""
-    out: list[dict] = []
-    cur: Optional[dict] = None
-    heading: Optional[str] = None
-    fence = comment = False
-    details = 0
-
-    def close() -> None:
-        nonlocal cur
-        if cur is not None:
-            while cur["lines"] and not cur["lines"][-1].strip():
-                cur["lines"].pop()
-            if not cur["skip"]:
-                out.append({"title": cur["title"], "heading": cur["heading"], "raw": "\n".join(cur["lines"])})
-        cur = None
-
-    for line in (body or "").splitlines():
-        if fence:
-            fence = not _FENCE.match(line)
-            continue
-        if comment:
-            comment = "-->" not in line
-            continue
-        if details:
-            details += len(re.findall(r"<details\b", line, re.I)) - len(re.findall(r"</details>", line, re.I))
-            continue
-        if cur is not None and (line[:1] in (" ", "\t") or not line.strip()):
-            cur["lines"].append(line)
-            continue
-        close()
-        if _FENCE.match(line):
-            fence = True
-        elif line.startswith("<!--") and "-->" not in line:
-            comment = True
-        elif re.match(r"<details\b", line, re.I):
-            details = max(0, len(re.findall(r"<details\b", line, re.I)) - len(re.findall(r"</details>", line, re.I)))
-        elif line.startswith("### "):
-            heading = line[4:].strip()
-        else:
-            m = _ITEM.match(line)
-            if m:
-                text = m.group(1)
-                box = _BOX.match(text)
-                done = bool(box and box.group(1) in "xX")
-                text = text[box.end():] if box else text
-                bare = _COMMENT.sub("", text).strip()
-                cur = {"title": bare[:120], "heading": heading, "lines": [line],
-                       "skip": done or bare.startswith("~~") or not bare}
-    close()
-    return out
+def next_steps(body: Optional[str], include_closed: bool = False) -> list[dict]:
+    """Open entries of a ``## 下一步`` body: ``[{title, heading, raw}]``, as
+    :func:`exocortex_engine.project_md.next_entries` reads them (checked, ✅ and struck
+    ones are finished; a prose section is one entry). With ``include_closed``, every
+    entry in the full shape of ``next_entries``, ``closed`` saying how it is marked."""
+    entries = project_md.next_entries(body)
+    if include_closed:
+        return entries
+    return [{k: e[k] for k in ("title", "heading", "raw")} for e in entries if not e["closed"]]
 
 
 # ---- reading the sources ---------------------------------------------------------------
@@ -131,7 +78,7 @@ def _project_md(ctx: Ctx, name: str) -> tuple[str, Optional[str], Optional[str]]
     return "absent", None, None
 
 
-def _names(ctx: Ctx) -> tuple[list[dict], set[str]]:
+def known_projects(ctx: Ctx) -> tuple[list[dict], set[str]]:
     """INDEX rows on main, and the names of every ``project/*`` branch."""
     rows: list[dict] = []
     tip = ctx.git.rev(ctx.main)
@@ -146,7 +93,7 @@ def _names(ctx: Ctx) -> tuple[list[dict], set[str]]:
 
 
 def _require(ctx: Ctx, out: Out, name: str) -> dict:
-    rows, branches = _names(ctx)
+    rows, branches = known_projects(ctx)
     row = next((r for r in rows if r["name"] == name), None)
     if row is None and name not in branches:
         known = sorted({r["name"] for r in rows} | branches)
@@ -167,6 +114,42 @@ def _unique(key: str, taken: set) -> str:
         k, n = f"{key}~{n}", n + 1
     taken.add(k)
     return k
+
+
+def _todo_id(t: dict) -> tuple[str, str]:
+    return ("ticket", t["ticket"]) if t["ticket"] else ("title", t["title"])
+
+
+def unlanded_todos(ctx: Ctx, name: str, base: todo_md.Doc) -> list[dict]:
+    """Open todos of ``name`` that sit only on a past ``content/<date>`` which has not
+    landed: ``[{date, branch, count, tickets, note}]``, oldest first. They are reported,
+    never counted: the inventory keeps reading the base ``/exo:todo`` reads.
+
+    An entry counts when the branch added it (or gave it to this project) since it left
+    main, and ``base`` neither lists it for this project nor has it as finished. A branch
+    whose file cannot be read is listed with ``count: null`` and the reason."""
+    from . import day  # the engine's one listing of content branches and what has landed
+
+    known = {_todo_id(t) for t in base.todos(include_done=True) if t["state"] != "open" or t["project"] == name}
+    out: list[dict] = []
+    for b in day._content_branches(ctx, []):
+        if b["landed"] or not b["past"]:
+            continue
+        prefix = f"refs/remotes/{ctx.git.remote}/" if b["location"] == "remote" else "refs/heads/"
+        row: dict = {"date": b["date"], "branch": b["branch"], "count": None, "tickets": [], "note": None}
+        try:
+            tip = ctx.git.rev(prefix + b["branch"])
+            fork = ctx.git.merge_base(ctx.main, tip)
+            mine = todo_md.read(ctx.git, tip).todos(project=name)
+            before = {_todo_id(t) for t in todo_md.read(ctx.git, fork).todos(project=name)} if fork else set()
+        except todo_md.TodoError as exc:
+            out.append({**row, "note": str(exc)})
+            continue
+        fresh = [t for t in mine if _todo_id(t) not in before | known]
+        if fresh:
+            known |= {_todo_id(t) for t in fresh}  # one entry is reported once
+            out.append({**row, "count": len(fresh), "tickets": [t["ticket"] for t in fresh]})
+    return out
 
 
 def inventory(ctx: Ctx, name: str) -> dict:
@@ -244,6 +227,7 @@ def inventory(ctx: Ctx, name: str) -> dict:
     # todos
     td_src: dict = {"source": "todo", "state": "ok"}
     todos: list[dict] = []
+    unlanded: list[dict] = []
     try:
         base = todo.resolve_base(ctx)
         doc = todo_md.read(ctx.git, base.commit)
@@ -254,6 +238,7 @@ def inventory(ctx: Ctx, name: str) -> dict:
             todos = doc.todos(project=name)
             if doc.warnings:
                 td_src["warnings"] = list(doc.warnings)
+        unlanded = unlanded_todos(ctx, name, doc)
     except (Refused, todo_md.TodoError) as exc:
         td_src.update(state="failed", note=str(exc))
     sources.append(td_src)
@@ -323,7 +308,7 @@ def inventory(ctx: Ctx, name: str) -> dict:
         "count": count, "any_failed": any(s["state"] == "failed" for s in sources), "sources": sources,
         "source_summary": rows, "merged": merged, "hygiene": hygiene, "lines": lines, "phases": phases,
         "now": now, "groups": groups, "items": items, "synthesize_at": SYNTHESIZE_AT,
-        "suggest_synthesize": rm.status == "absent" and count >= SYNTHESIZE_AT,
+        "suggest_synthesize": rm.status == "absent" and count >= SYNTHESIZE_AT, "unlanded_todos": unlanded,
     }
 
 
@@ -337,7 +322,7 @@ def cmd_target(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
         out.data.update(name=a.name, defaulted=False, status=row.get("status"))
         out.say(f"target: {a.name}")
         return
-    rows, _ = _names(ctx)
+    rows, _ = known_projects(ctx)
     active = [r["name"] for r in rows if r.get("status") == "active"]
     out.data.update(active=active)
     if len(active) != 1:
@@ -358,6 +343,9 @@ def cmd_show(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
     for s in inv["sources"]:
         out.say(f"source {s['source']}: {s['state']}" + (f" ({s['ref']})" if s.get("ref") else "")
                 + (f" — {s['note']}" if s.get("note") else ""))
+    for u in inv["unlanded_todos"]:
+        out.say(f"note: {u['count']} more open todo(s) on unlanded {u['branch']} (not listed, not counted)"
+                if u["count"] is not None else f"warning: cannot read the todos on unlanded {u['branch']}: {u['note']}")
     for h in inv["hygiene"]:
         out.say(f"hygiene {h['rule']}: {', '.join(h['objects'])} — {h['detail']}")
     for g in inv["groups"]:

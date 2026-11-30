@@ -9,6 +9,7 @@ import unittest
 
 from _workspace import WorkspaceCase
 
+from exocortex_engine import project_md
 from exocortex_engine.next_items import SYNTHESIZE_AT, next_steps
 
 ROADMAP = """\
@@ -92,6 +93,42 @@ class NextStepsParsing(unittest.TestCase):
         self.assertEqual(got[2]["raw"], "* star item\n  - nested is body")
         self.assertEqual(next_steps(None), [])
         self.assertEqual(next_steps("<!-- 待填入 -->\n"), [])
+
+    def test_prose_is_one_item(self):
+        prose = "### Later\n\n> quote\n\n先把風箏骨架做完，再縫帆。\n之後試飛。\n"
+        self.assertEqual(next_steps(prose), [
+            {"title": "先把風箏骨架做完，再縫帆。", "heading": None, "raw": prose.strip()}])
+        self.assertEqual(next_steps("- <!-- 待填入 -->\nbuild it\n")[0]["title"], "build it")
+        self.assertEqual(next_steps("✅ built the frame\nnow the sail\n")[0]["title"], "now the sail")
+        for nothing in ("### only a heading\n> a quote\n", "| a | b |\n", "短期：\n**Phase 2**\n",
+                        "✅ all of it\n", "<details>\nold\n</details>\n", "```\ncode\n```\n"):
+            self.assertEqual(next_steps(nothing), [], nothing)
+        # a list, finished or not, is a list: the prose around it is not an item
+        self.assertEqual(next_steps("intro\n- [x] done\n"), [])
+
+    def test_finished_marks(self):
+        body = ("- [x] boxed\n- ✅ ticked\n- **✅ bold tick**\n- [ ] ✅ ticked in a box\n- ~~struck~~\n"
+                "- ~~noted~~（2026-03-01）\n- ~~half~~ still to do\n- trailing ✅\n")
+        self.assertEqual([s["title"] for s in next_steps(body)], ["trailing ✅"])
+        self.assertEqual([s["closed"] for s in next_steps(body, include_closed=True)], [
+            "checkbox", "checkmark", "checkmark", "checkmark", "strikethrough", "strikethrough",
+            "partial-strikethrough", None])
+
+    def test_board_and_next_agree(self):
+        cases = {
+            "先把週報的契約寫完，再派實作。": "先把週報的契約寫完，再派實作。",
+            "- [x] done-one\n- open-two\n": "open-two",
+            "- ✅ marked\n- ~~struck~~\n- open\n": "open",
+            "- **Ship it**\n- later\n": "**Ship it**",
+            "- [x] only done\n": None,
+        }
+        for body, want in cases.items():
+            steps = next_steps(body)
+            self.assertEqual(project_md.first_actionable(body), want, body)
+            self.assertEqual(steps[0]["title"] if steps else None, want, body)
+        # an item that only introduces its sub-items shows the first open one
+        self.assertEqual(project_md.first_actionable("- this week:\n  - [x] a\n  - b\n- c\n"), "b")
+        self.assertEqual(project_md.first_actionable("- " + "x" * 200), "x" * 79 + "…")
 
 
 class NextCli(WorkspaceCase):
@@ -232,6 +269,71 @@ class NextCli(WorkspaceCase):
         _, d = self.nx_json("show", "alpha")
         self.assertEqual({s["source"]: s.get("ref") for s in d["sources"]}["todo"], "content/2026-03-10")
         self.assertIn("A loose end, renamed", [i["title"] for i in d["items"]])
+
+    def test_prose_next_step_is_counted_by_next_and_board(self):
+        self.on_project({"projects/alpha/PROJECT.md": PROJECT.format(body="Finish the kite frame, then sew.\n")})
+        code, d = self.nx_json("show", "alpha")
+        self.assertEqual(code, 0, d)
+        self.assertEqual([i["title"] for i in d["items"]], ["Finish the kite frame, then sew."])
+        self.check_counts(d)
+        self.assertEqual(self.cli_json("board")[1]["projects"][0]["next"], "Finish the kite frame, then sew.")
+        self.on_project({"projects/alpha/PROJECT.md": PROJECT.format(body=self.body("✅ cut", "[x] glue", "sew"))})
+        self.assertEqual([i["title"] for i in self.nx_json("show", "alpha")[1]["items"]], ["sew"])
+        self.assertEqual(self.cli_json("board")[1]["projects"][0]["next"], "sew")
+
+    # ---- todos on a content branch that has not landed ----
+
+    def todos(self, *tickets: str, done: str = "", project: str = "alpha") -> str:
+        active = "".join(f"- [ ] [ready][project:{project}][ticket:{t}] **{t}**\n" for t in tickets)
+        finished = f"- [x] [project:{project}][ticket:{done}] **{done}**\n" if done else ""
+        return f"# Todos\n\n## Active\n\n{active}\n## Done\n\n{finished}"
+
+    def on_content(self, day: str, text: str) -> None:
+        self.git("switch", "-q", "-c", f"content/{day}", "main")
+        self.on_main({"inbox/todos.md": text})
+        self.git("switch", "-q", "main")
+
+    def test_unlanded_content_todos_are_mentioned_not_counted(self):
+        self.on_main({"inbox/todos.md": self.todos("old-one", "closed-on-main")})
+        self.on_content("2026-03-08", self.todos("old-one", "closed-on-main", "added-sunday"))
+        self.on_content("2026-03-09", self.todos("old-one", "closed-on-main", "added-monday", "added-sunday",
+                                                  "finished-since"))
+        self.on_main({"inbox/todos.md": self.todos(done="finished-since")
+                      .replace("## Active\n\n", "## Active\n\n- [ ] [ready][project:alpha][ticket:old-one] **o**\n")})
+        before, status = self.refs(), self.status()
+        code, d = self.nx_json("show", "alpha")
+        self.assertEqual((code, d["result"]), (0, "ok"), d)
+        self.assertEqual((self.refs(), self.status()), (before, status))
+        self.assertEqual([(u["branch"], u["count"], u["tickets"]) for u in d["unlanded_todos"]], [
+            ("content/2026-03-08", 1, ["added-sunday"]), ("content/2026-03-09", 1, ["added-monday"])])
+        self.assertEqual([i["key"] for i in d["items"]], ["next-1", "old-one"])  # not listed, not counted
+        self.check_counts(d)
+        self.assertIn("1 more open todo(s) on unlanded content/2026-03-08", self.nx("show", "alpha").stdout)
+        # the branch of today is the base the inventory reads, not an unlanded past one, and
+        # what it already lists is not mentioned again for an earlier branch
+        _, d = self.nx_json("show", "alpha", today="2026-03-09")
+        self.assertEqual(d["unlanded_todos"], [])
+        self.assertLessEqual({"added-monday", "added-sunday"}, {i["key"] for i in d["items"]})
+        # nothing to say about another project
+        self.assertEqual(self.nx_json("show", "beta")[1]["unlanded_todos"], [])
+
+    def test_unlanded_remote_only_landed_and_unreadable_branches(self):
+        self.on_content("2026-03-08", self.todos("only-remote"))
+        self.git("push", "-q", "origin", "content/2026-03-08")
+        self.git("branch", "-q", "-D", "content/2026-03-08")
+        self.on_content("2026-03-09", "# Todos\n\n- [ ] [project:alpha] **no headings**\n")
+        code, d = self.nx_json("show", "alpha")
+        self.assertEqual(code, 0, d)
+        self.assertEqual([(u["date"], u["count"]) for u in d["unlanded_todos"]],
+                         [("2026-03-08", 1), ("2026-03-09", None)])
+        self.assertIn("no '## Active' heading", d["unlanded_todos"][1]["note"])
+        self.assertIn("cannot read the todos on unlanded content/2026-03-09", self.nx("show", "alpha").stdout)
+        self.git("branch", "-q", "-D", "content/2026-03-09")
+        self.git("branch", "-q", "content/2026-03-08", "origin/content/2026-03-08")
+        self.assertEqual(self.cli("land", "content", "2026-03-08").returncode, 0)
+        _, d = self.nx_json("show", "alpha")
+        self.assertEqual(d["unlanded_todos"], [])
+        self.assertIn("only-remote", [i["key"] for i in d["items"]])
 
     def test_unknown_project(self):
         for cmd in ("show", "target"):
