@@ -99,6 +99,38 @@ claude plugin install exo@exocortex-engine --scope project
 
 Setting up a workspace (Python dependency, executor, versions): [docs/exo-project.md](docs/exo-project.md#installing-in-a-workspace).
 
+## 周邊工具 (peripheral tools)
+
+Three more plugins in the same marketplace hold standalone tools. They need no Exocortex
+workspace and not the `exo` plugin, each is installed on its own, and each has its own version.
+Their skills are still being added (建置中): until a skill is listed as available, installing
+its plugin does not give you that skill.
+
+```sh
+claude plugin marketplace add Hangghost/exocortex-engine
+claude plugin install exo-docs@exocortex-engine --config python=<full path to python>
+claude plugin install exo-git@exocortex-engine --config python=<full path to python>
+claude plugin install exo-methods@exocortex-engine --config python=<full path to python>
+```
+
+`python` is the interpreter that runs a plugin's scripts. To update one, run
+`claude plugin update <plugin>@exocortex-engine`, then `/reload-plugins`.
+
+Native Windows is the baseline; none of the skills below has been verified on it yet.
+
+| Plugin | Skill | Needs (planned) | Status |
+|---|---|---|---|
+| [`exo-docs`](plugins/exo-docs/README.md) | `meeting-minutes` | none for HTML; a browser automation package for PDF | 建置中 |
+| `exo-docs` | `pdf-to-editable` | Python packages, including PyMuPDF (AGPL-3.0 or commercial) | 建置中 |
+| `exo-docs` | `pdf-simp-to-trad` | Python packages, including PyMuPDF; network for fonts on first use | 建置中 |
+| [`exo-git`](plugins/exo-git/README.md) | `git-merge-cleanup` | `git` | 建置中 |
+| `exo-git` | `mr-draft` | `git`, Python | 建置中 |
+| [`exo-methods`](plugins/exo-methods/README.md) | `ogsm-coach` | Python | 建置中 |
+| `exo-methods` | `llm-eval-framework` | none | 建置中 |
+
+The `impeccable` frontend design skill is not redistributed here; install it from its
+upstream, [pbakaus/impeccable](https://github.com/pbakaus/impeccable).
+
 ## Private identifier gate
 
 `tools/identifier_gate.py` is a single stdlib-only Python script (3.10+, macOS, Linux and

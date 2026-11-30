@@ -1,0 +1,17 @@
+{
+  "name": "exo-git",
+  "version": "0.1.0",
+  "description": "Standalone git chores for Claude Code: clean up merged branches and draft merge request text. No Exocortex workspace needed.",
+  "author": {
+    "name": "Hangghost"
+  },
+  "repository": "https://github.com/Hangghost/exocortex-engine",
+  "license": "Apache-2.0",
+  "userConfig": {
+    "python": {
+      "type": "file",
+      "title": "Python interpreter",
+      "description": "Full path to the Python interpreter that runs this plugin's scripts, for example the python of a virtual environment (python.exe on Windows). Skills that run scripts need it."
+    }
+  }
+}
