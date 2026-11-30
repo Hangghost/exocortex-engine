@@ -1,0 +1,6 @@
+# PyMuPDF is offered under AGPL-3.0 or a commercial licence; see ../../README.md.
+pymupdf>=1.25.0
+fonttools>=4.50.0
+opencc-python-reimplemented>=0.1.7
+numpy>=1.26.0
+pillow>=10.0.0
