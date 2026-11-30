@@ -105,15 +105,46 @@ Each finding:
 A suggestion with `mutates: true` is printed, **never run automatically**. The presentation
 does not repeat a finding whose `subject` is already shown in another section.
 
-Two sources, in this order:
+Three sources, in this order:
 
 1. **Built in to `survey`** (not counted in `audit.rules`):
    `content-branch-remote-only` (`warn`): a `content/<date>` exists on the remote only; the
    suggestion is `git branch content/<date> <remote>/content/<date>`. `land content` does not
    fetch it by itself.
-2. **Registered rules** (module `exocortex_engine.audit`). This release registers none, so
-   `audit.rules` is `0` and the digest says "no rules registered", which is not the same as
-   "rules ran and found nothing".
+2. **Engine rules** (module `exocortex_engine.audit_rules`, below).
+3. **Workspace rules** (`.exocortex/audit/`, see the audit interface).
+
+`audit` in the JSON output counts the registered rules (2 and 3):
+
+```json
+{"rules": 8, "engine_rules": 7, "workspace_rules": 1,
+ "workspace": {"state": "loaded", "error": null}}
+```
+
+`rules` is the total; `rules == 0` means no rules are registered, which is not the same as
+"rules ran and found nothing". `workspace.state` is `absent` (no
+`.exocortex/audit/__init__.py`), `loaded`, `failed` (`error` holds `<ExcType>: <first line>`)
+or `disabled` (`--no-workspace-audit`).
+
+#### Engine rules
+
+Relations to the remote are those of the last fetch, and without a remote the rules about it
+report nothing. No rule reports the main branch as unpushed or diverged (that is `main`).
+Every rule but `worktree-off-main` reads refs only, so the checked-out branch does not change
+its result. "Open" means the projects `survey` lists (`projects[]`).
+
+| `rule` | Condition | `severity` | `subject` | `suggest.command` (`mutates`) |
+|---|---|---|---|---|
+| `project-branch-without-index-row` | `project/<name>` (local or on the remote) exists and `projects/INDEX.md` on main has no row for it, whatever the status. Names that are not kebab-case are ignored | `warn` | `project:<name>` | local branch: `/exo:project land project <name> "<milestone>"` (`true`; the placeholder is yours to fill in); remote only: `git branch project/<name> <remote>/project/<name>` (`true`) |
+| `branch-unpushed` | a local `project/*` or `content/*` is only ahead of the same-named remote-tracking ref, or the remote does not have it | `warn` | `branch:<branch>` | `git push <remote> <branch>:<branch>` (`true`) |
+| `branch-diverged` | such a branch and the remote have both moved | `error` | `branch:<branch>` | `git log --oneline --left-right <branch>...<remote>/<branch>` (`false`; how to merge is your call) |
+| `project-branch-remote-only` | an open project with an INDEX row has `project/<name>` on the remote only | `warn` | `branch:project/<name>` | `git branch project/<name> <remote>/project/<name>` (`true`) |
+| `todo-triage-stale` | Active `needs-triage` todos added more than 7 days ago, or without a readable `added` date (counted separately). Read from where `todo list` reads. One finding for all of them: total, count per project, first 3 tickets | `warn` | `path:inbox/todos.md` | `/exo:todo triage` (`true`: it asks before writing) |
+| `oversized-project-md` | an open project's `PROJECT.md` is longer than 250 lines, taken from the first of `project/<name>`, `<remote>/project/<name>` and main that has the file | `info` | `path:projects/<name>/PROJECT.md` | `/exo:project update <name>` (`true`) |
+| `worktree-off-main` | the working tree is not on the main branch (`worktree.branch`) | `warn` | `branch:<current branch>`; detached: `ref:HEAD` | `git switch <main>` (`true`) |
+
+The thresholds are fixed in this release. A new engine rule is one function in `RULES` plus
+its unit tests; `survey` and the command prose do not change.
 
 ## `sync`
 
@@ -146,23 +177,67 @@ branch in `failed`. `--no-push` lists the pushes as `disabled` and pushes nothin
 
 ## Audit interface (`exocortex_engine.audit`)
 
-```python
-from exocortex_engine.audit import Finding, Subject, Suggest, register
+A rule is `check(ctx)`, returning an iterable of `Finding` whose `rule` is the name it is
+registered under (kebab-case, unique). Rules run in registration order. A rule that raises,
+or returns anything else, yields one `severity: error` finding with its name (subject: the
+main branch as a `ref`) and the other rules still run.
 
-def check(ctx):  # ctx: exocortex_engine.project.Ctx (git, main, today, now, push)
-    yield Finding(rule="my-rule", severity="warn", subject=Subject("path", "contexts/x.md"),
-                  message="one line", suggest=Suggest("copyable command", mutates=False))
-
-register("my-rule", check)
-```
-
-- `register(rule_name, check)`: kebab-case name, unique; `check(ctx)` returns an iterable of
-  `Finding` whose `rule` is its own name.
-- `run_all(ctx) -> list[Finding]`: every rule in registration order. A rule that raises, or
-  returns anything else, yields one `severity: error` finding with its name (subject: the
-  main branch as a `ref`) and the other rules still run.
-- `rule_count()`: the number `survey` prints as `audit.rules`.
+- `register(rule_name, check)`, `run_all(ctx)`, `rule_count()`: the engine's registry,
+  `REGISTRY`, which `exocortex_engine.audit_rules` fills when imported.
 - `Registry` is the same API on a private registry (tests).
 
-A new rule is one `register` call plus one unit test; `survey` and the command prose do not
-change.
+### Workspace rules (`.exocortex/audit/`)
+
+A workspace adds its own rules in a Python package at a fixed place. `survey` loads it when
+`.exocortex/audit/__init__.py` exists at the root of the working tree.
+
+**This runs workspace code.** It runs inside `survey`, with the same interpreter, user and
+rights as the engine. Whatever is in `.exocortex/audit/` in your working tree, including
+what you pulled from the remote, runs at the next `survey`: cloning somebody else's
+workspace and running `/exo:onboard` executes their audit code.
+
+```python
+# .exocortex/audit/__init__.py
+from exocortex_engine.audit import Finding, Subject, Suggest
+
+def _check(ctx):
+    if ctx.git.read_bytes(ctx.main, "contexts/reading-list.md") is None:
+        yield Finding(rule="ws-reading-list", severity="info",
+                      subject=Subject("path", "contexts/reading-list.md"),
+                      message="no reading list on main", suggest=None)
+
+def register(registry):
+    registry.register("ws-reading-list", _check)
+```
+
+- Rule names must start with `ws-`; engine rules never do, so a later engine rule cannot
+  collide with yours. Register on the `registry` passed in, not with `audit.register`.
+- Relative imports within the package work (`from .helpers import ...`). `sys.path` is not
+  changed, so a file name there cannot shadow the standard library. No bytecode is written
+  (a `__pycache__/` would make the working tree dirty).
+- Stable within 0.x: `Finding`, `Subject`, `Suggest`, `registry.register`,
+  `registry.api_version` (integer, `1`) and these attributes of `ctx`: `git`, `main` (full
+  ref name), `today`, `now`, `survey`. Nothing else is guaranteed.
+- `ctx.survey` is a copy of what `survey` computed before the findings: `main`, `worktree`,
+  `content_branches`, `projects`, shaped as in the output.
+- What a rule prints goes to stderr; stdout belongs to `survey`'s output.
+- The package is optional and changes no data format, so the workspace `contract` stays as
+  it is.
+
+**Loading** is all or nothing: the rules count only when `register` returns. A syntax or
+import error, no `register`, an exception from it, a name without the prefix or used twice,
+or a call to `audit.register` gives none of them and one finding: `workspace-audit-load`
+(`error`, subject `path:.exocortex/audit/__init__.py`, message
+`workspace audit not loaded: <ExcType>: <first line>`, no suggestion). `survey` still ends
+`result: ok` and the engine rules run. `survey --no-workspace-audit` skips the package
+(for debugging).
+
+**Rules must not write** (no ref, no file). Engine rules run first; then, around loading and
+running the workspace code, `survey` compares `git for-each-ref` and
+`git status --porcelain --branch --untracked-files=all`. A difference gives
+`workspace-audit-mutated` (`error`, same subject). This is a check after the fact, not a
+sandbox: nothing is undone, and it does not see writes to ignored files, further edits to a
+file that was already modified or untracked, anything outside the repository, or a push that
+moves no local ref. A concurrent git command in the same repository can trigger it too.
+
+Rules have no time limit; a slow one slows `survey` down.

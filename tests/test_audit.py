@@ -1,6 +1,9 @@
 """``exocortex_engine.audit``: Finding shape, rule registration and exception isolation."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import unittest
 
 import _workspace  # noqa: F401  (puts src/ on sys.path)
@@ -45,8 +48,13 @@ class FindingTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_default_registry_is_empty(self):
-        self.assertEqual(audit.rule_count(), 0)
-        self.assertEqual(audit.run_all(_Ctx()), [])
+        """The framework alone registers nothing. A subprocess, because other tests in the same
+        run import the engine rules."""
+        code = ("from exocortex_engine import audit\n"
+                "assert (audit.rule_count(), audit.run_all(None)) == (0, [])\n")
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": str(_workspace.SRC)})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_register_and_run_in_order(self):
         reg = Registry()
