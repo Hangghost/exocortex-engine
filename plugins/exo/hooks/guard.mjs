@@ -444,10 +444,13 @@ function forcesPush({ args }) {
 // ---- the interpreter card ---------------------------------------------------
 
 // Resolve symlinked directories but not the file itself (a venv python is a symlink).
+// The native realpath also expands Windows 8.3 short names (a "~1" component becomes the
+// long name), which the JavaScript one keeps; without it the workspace root and a path
+// spelled in the other form never compare equal.
 function realDir(file) {
   const real = (dir) => {
     try {
-      return fs.realpathSync(dir);
+      return fs.realpathSync.native(dir);
     } catch {
       const up = path.dirname(dir);
       return up === dir ? dir : path.join(real(up), path.basename(dir));
