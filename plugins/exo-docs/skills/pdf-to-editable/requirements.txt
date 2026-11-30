@@ -1,0 +1,3 @@
+# pdf2docx 0.5.12 is the first MIT release (0.5.8 is GPL-3.0, 0.5.9 to 0.5.11 are AGPL-3.0).
+# It pulls in PyMuPDF, offered under AGPL-3.0 or a commercial licence; see ../../README.md.
+pdf2docx>=0.5.12
