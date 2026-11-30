@@ -115,47 +115,162 @@ def is_empty(body: Optional[str]) -> bool:
     return body.replace(PLACEHOLDER, "").strip() == ""
 
 
-def first_actionable(body: Optional[str], limit: int = 80) -> Optional[str]:
-    """First line of a section that is an actual item: skips blank lines,
-    sub-headings, blockquotes, HTML comments (incl. the placeholder), tables,
-    rules and fenced code."""
-    if body is None:
-        return None
-    in_comment = in_fence = False
-    for raw in body.splitlines():
-        line = raw.strip()
-        if in_comment:
-            if "-->" in line:
-                in_comment = False
-                line = line.split("-->", 1)[1].strip()
-            else:
-                continue
-        if _FENCE.match(line):
-            in_fence = not in_fence
-            continue
-        if in_fence or not line:
-            continue
-        while line.startswith("<!--"):
-            if "-->" in line:
-                line = line.split("-->", 1)[1].strip()
-            else:
-                in_comment = True
-                line = ""
-        if not line or line.startswith(("#", ">", "|")) or re.fullmatch(r"[-*_]{3,}", line):
-            continue
-        line = re.sub(r"^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", line).strip()
-        if not line or _is_label(line):
-            continue
-        return line if len(line) <= limit else line[: limit - 1] + "…"
+# ---- ## 下一步 ----------------------------------------------------------------------
+#
+# One parser for every reader of the section (``/exo:next``, ``board``, ``/exo:report
+# weekly``), so that they agree on what an entry is and when it is finished.
+
+_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
+_BOX = re.compile(r"^\[([ xX])\]\s*")
+_BLOCK_FENCE = re.compile(r"^(```|~~~)")
+_COMMENT = re.compile(r"<!--.*?-->", re.S)
+#: Struck from end to end; a ✅, a parenthesised note or a full stop may follow.
+_ALL_STRUCK = re.compile(r"^~~((?:(?!~~).)+)~~(?:\s*(?:✅️?|\([^()]*\)|（[^（）]*）|[。.]))*$")
+TITLE_MAX = 120
+
+
+def unwrap_bold(text: str) -> str:
+    """``text`` without emphasis markers wrapped around it."""
+    return re.sub(r"^(?:\*\*|__)+|(?:\*\*|__)+$", "", text).strip()
+
+
+def struck_text(text: str) -> Optional[str]:
+    """What an entry struck from end to end says, without the strike and what follows."""
+    m = _ALL_STRUCK.match(unwrap_bold(text))
+    return m.group(1) if m else None
+
+
+def _closed(text: str, box: Optional[str]) -> Optional[str]:
+    """How an entry is marked as finished, or None while it is open.
+
+    ``checkbox`` (``[x]``), ``checkmark`` (starts with ✅), ``strikethrough`` (struck
+    from end to end) and ``partial-strikethrough`` (starts with ``~~`` but goes on:
+    not listed as open, and not evidence that it was done either)."""
+    if box and box in "xX":
+        return "checkbox"
+    bare = unwrap_bold(text)
+    if bare.startswith("✅"):
+        return "checkmark"
+    if bare.startswith("~~"):
+        return "strikethrough" if _ALL_STRUCK.match(bare) else "partial-strikethrough"
     return None
+
+
+def _read_line(line: str) -> tuple[str, Optional[str]]:
+    """``(text, closed)`` of one line without its list marker, checkbox and comments."""
+    m = _ITEM.match(line)
+    text = m.group(1) if m else line
+    box = _BOX.match(text) if m else None
+    text = _COMMENT.sub("", text[box.end():] if box else text).strip()
+    return text, _closed(text, box.group(1) if box else None)
 
 
 def _is_label(line: str) -> bool:
     """A line that only introduces what follows: it ends with a colon, or it is
     nothing but emphasis (``**Phase 2**``). Such lines act as headings."""
-    if line.endswith((":", "：")) or line.startswith("~~"):  # label, or struck out (done)
+    if line.endswith((":", "：")):
         return True
     return re.fullmatch(r"(\*\*|__)[^*_]+(\*\*|__)", line) is not None
+
+
+def _actionable_lines(lines: list[str]) -> list[tuple[str, Optional[str]]]:
+    """``(text, closed)`` of the lines that say something to do: no blank lines,
+    headings, blockquotes, comments, tables, rules, fenced code or label lines."""
+    out = []
+    fence = False
+    for raw in _COMMENT.sub("", "\n".join(lines)).splitlines():
+        line = raw.strip()
+        if _FENCE.match(line):
+            fence = not fence
+            continue
+        if fence or not line or line.startswith(("#", ">", "|", "<!--")) or re.fullmatch(r"[-*_]{3,}", line):
+            continue
+        text, closed = _read_line(line)
+        if text and not _is_label(text):
+            out.append((text, closed))
+    return out
+
+
+def next_entries(body: Optional[str]) -> list[dict]:
+    """Every entry of a ``## 下一步`` body, finished ones included:
+    ``[{title, text, heading, raw, closed, prose}]``.
+
+    An entry is a line at column 0 starting with ``-``, ``*``, ``+``, ``N.`` or ``N)``; the
+    indented lines after it are its body (``raw`` keeps them). Placeholders (nothing but
+    an HTML comment) and anything inside a column-0 ``<details>`` block, fenced code or a
+    multi-line comment are not entries. A section with text but no such line (prose) is
+    one entry as a whole, titled by its first open actionable line. ``text`` is the full
+    first line, ``title`` the same cut to 120 characters, ``heading`` the ``###`` title
+    above the entry, ``closed`` as :func:`_closed` returns it."""
+    out: list[dict] = []
+    visible: list[str] = []  # lines outside entries and skipped blocks, for the prose case
+    cur: Optional[dict] = None
+    heading: Optional[str] = None
+    fence = comment = False
+    details = 0
+
+    def close() -> None:
+        nonlocal cur
+        if cur is not None:
+            lines = cur.pop("lines")
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if cur["text"]:
+                out.append({**cur, "raw": "\n".join(lines)})
+        cur = None
+
+    for line in (body or "").splitlines():
+        if fence:
+            fence = not _BLOCK_FENCE.match(line)
+            continue
+        if comment:
+            comment = "-->" not in line
+            continue
+        if details:
+            details += len(re.findall(r"<details\b", line, re.I)) - len(re.findall(r"</details>", line, re.I))
+            continue
+        if cur is not None and (line[:1] in (" ", "\t") or not line.strip()):
+            cur["lines"].append(line)
+            continue
+        close()
+        if _BLOCK_FENCE.match(line):
+            fence = True
+        elif line.startswith("<!--") and "-->" not in line:
+            comment = True
+        elif re.match(r"<details\b", line, re.I):
+            details = max(0, len(re.findall(r"<details\b", line, re.I)) - len(re.findall(r"</details>", line, re.I)))
+        elif line.startswith("### "):
+            heading = line[4:].strip()
+        elif _ITEM.match(line):
+            text, closed = _read_line(line)
+            cur = {"title": text[:TITLE_MAX], "text": text, "heading": heading, "closed": closed,
+                   "prose": False, "lines": [line]}
+        else:
+            visible.append(line)
+    close()
+    if out:
+        return out
+    lines = _actionable_lines(visible)
+    if not lines:
+        return []
+    text, closed = next((x for x in lines if x[1] is None), lines[0])
+    raw = (body or "").replace(PLACEHOLDER, "").strip()
+    return [{"title": text[:TITLE_MAX], "text": text, "heading": None, "raw": raw, "closed": closed, "prose": True}]
+
+
+def first_actionable(body: Optional[str], limit: int = 80) -> Optional[str]:
+    """The first open entry of a ``## 下一步`` body (:func:`next_entries`), as one line.
+    When that entry's first line only introduces its sub-items (it ends with a colon),
+    the first open one of them is shown instead."""
+    for entry in next_entries(body):
+        if entry["closed"]:
+            continue
+        line = entry["text"]
+        if line.endswith((":", "：")):
+            subs = _actionable_lines(entry["raw"].splitlines()[1:])
+            line = next((text for text, closed in subs if not closed), line)
+        return line if len(line) <= limit else line[: limit - 1] + "…"
+    return None
 
 
 def validate(text: str) -> list[str]:

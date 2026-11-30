@@ -50,6 +50,14 @@ offer milestones, land today and push, then a report. It only orchestrates the e
 primitives and never forces; unattended runs need `--allow commit,land,push` and still never
 write a work_log or pick a milestone: [docs/exo-onboard-eod.md](docs/exo-onboard-eod.md).
 
+## `/exo:report`
+
+`weekly`: one report for a manager across the projects you name. It reads each `## 下一步` and
+the week's work_logs, compares the list with the last report, asks you once for the facts, and
+renders one self-contained HTML deck plus a plain-text copy into `contexts/weekly_reports/`.
+Nothing is reported as done unless the entry is marked so or you confirm it:
+[docs/exo-report-weekly.md](docs/exo-report-weekly.md).
+
 ## `/exo:discuss`
 
 A discussion partner: a decision tree asked one full round at a time, each question with a

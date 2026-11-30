@@ -51,6 +51,7 @@ Top-level keys of `--json` (besides `result`, `command`, `messages`):
 | `groups` | `[{key, title, kind, state, count, items}]` in display order; empty groups are left out |
 | `items` | in group order (below) |
 | `synthesize_at`, `suggest_synthesize` | 10; true when there is no ROADMAP (`absent`, not `failed`) and `count` ≥ 10 |
+| `unlanded_todos` | `[{date, branch, count, tickets, note}]`, a mention only (never in `items` or any count): open todos of the project that a past, not yet landed `content/<date>` (local or remote-only, as `day survey` lists them) added since it left main and that the todo base neither lists nor has as finished; each entry once, under the oldest branch. `count` is `null` and `note` says why when that branch's file cannot be read |
 
 Each item: `key`, `kind` (`task`, `next_step`, `todo`), `title`, `group`, `sources`, `origin`
 (the sources joined with `+`, e.g. `roadmap+todo`), `ticket`, `status`, `line`, `clearer`,
@@ -73,8 +74,11 @@ A failed ROADMAP is not used: the inventory falls back to the shape without one,
 `synthesize` is suggested (fixing it is `/exo:roadmap <name> revise`).
 
 `## 下一步` items are column-0 list items (`-`, `*`, `+`, `N.`, `N)`) with their indented lines.
-Checked (`[x]`) and struck (`~~…`) items, placeholders (only an HTML comment), and anything in a
-column-0 `<details>` block, fenced code or multi-line comment are left out.
+Checked (`[x]`), `✅`-led and struck (`~~…`) items, placeholders (only an HTML comment), and
+anything in a column-0 `<details>` block, fenced code or multi-line comment are left out. A
+section with text but no list item at all (prose) is one item, titled by its first open line
+that is not a heading, quote, table, rule or label. `/exo:project board` and
+[`/exo:report weekly`](exo-report-weekly.md) read the section with the same parser.
 
 ## Groups and merges
 
