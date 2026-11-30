@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SLOT_標題 — 會議記錄</title>
+<!--
+  填寫前讀 ../SKILL.md 與 ../references/component-rules.md。所有 SLOT_ 佔位都要換掉或整段刪除。
+  三條可信度規則：
+   1. 加引號的引述逐字比對逐字稿原文；比對不到就改成不加引號的轉述。
+   2. 不確定處就地標 .note.flag，附時間碼（沒有時間碼就附段落位置）與無法判定的理由。
+   3. 講者歸屬寫明依據；上下文推定的要標明是推定。
+-->
+<style>
+/* ---------- tokens: light（bare :root = 完整 palette） ---------- */
+:root{
+  --sans:system-ui,-apple-system,"Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans TC",sans-serif;
+  --serif:Georgia,"Times New Roman","Songti TC","Noto Serif TC","Microsoft JhengHei",serif;
+  --mono:ui-monospace,Consolas,Menlo,"PingFang TC","Microsoft JhengHei",monospace;
+  --ground:#F5F7F6; --surface:#FFFFFF; --surface-2:#ECF1EF;
+  --ink:#151F1E; --ink-soft:#53615E; --ink-faint:#7B8784;
+  --rule:#DBE3E1; --rule-strong:#C2CDCA;
+  --accent:#0F5A5E; --accent-strong:#0B4448; --accent-wash:#E1EDEC;
+  --ok:#2C6A50; --ok-wash:#E0EDE6;
+  --warn:#8B5C13; --warn-wash:#F3EBDA;
+  --crit:#8D2F2D; --crit-wash:#F5E5E3;
+  --shadow:0 1px 2px rgba(21,31,30,.05), 0 10px 28px -14px rgba(21,31,30,.18);
+}
+@media screen and (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --ground:#0F1514; --surface:#171F1E; --surface-2:#1E2726;
+    --ink:#E7EDEB; --ink-soft:#A2AEAB; --ink-faint:#7B8784;
+    --rule:#293332; --rule-strong:#394544;
+    --accent:#5FBEBE; --accent-strong:#8AD3D1; --accent-wash:#14302F;
+    --ok:#77C09A; --ok-wash:#14291F;
+    --warn:#D2A054; --warn-wash:#2C2313;
+    --crit:#DF8B86; --crit-wash:#2F1817;
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 10px 28px -14px rgba(0,0,0,.6);
+  }
+}
+@media screen{
+:root[data-theme="dark"]{
+  --ground:#0F1514; --surface:#171F1E; --surface-2:#1E2726;
+  --ink:#E7EDEB; --ink-soft:#A2AEAB; --ink-faint:#7B8784;
+  --rule:#293332; --rule-strong:#394544;
+  --accent:#5FBEBE; --accent-strong:#8AD3D1; --accent-wash:#14302F;
+  --ok:#77C09A; --ok-wash:#14291F;
+  --warn:#D2A054; --warn-wash:#2C2313;
+  --crit:#DF8B86; --crit-wash:#2F1817;
+  --shadow:0 1px 2px rgba(0,0,0,.4), 0 10px 28px -14px rgba(0,0,0,.6);
+}
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--ground); color:var(--ink);
+  font-family:var(--serif);
+  font-size:16.5px; line-height:1.68; -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4,.ui{font-family:var(--sans)}
+.mono,code,.tstamp{font-family:var(--mono)}
+code{font-size:.88em;background:var(--surface-2);padding:1px 5px;border:1px solid var(--rule)}
+.shell{max-width:1180px;margin:0 auto;padding:0 28px 96px}
+
+/* ---------- masthead ---------- */
+header.mast{padding:64px 0 0}
+.eyebrow{font-family:var(--mono);font-size:11.5px;font-weight:500;
+  letter-spacing:.16em;text-transform:uppercase;color:var(--accent);
+  display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.eyebrow .sep{color:var(--rule-strong)}
+h1{font-size:clamp(2.1rem,4.6vw,3.15rem);line-height:1.08;font-weight:600;
+  letter-spacing:-.022em;margin:16px 0 0;text-wrap:balance}
+h1 .times{color:var(--ink-faint);font-weight:400;padding:0 .1em}
+.thesis{margin:22px 0 0;max-width:60ch;font-size:1.18rem;line-height:1.6;color:var(--ink-soft)}
+.thesis b{color:var(--ink);font-weight:600}
+
+/* ---------- meta strip ---------- */
+.metastrip{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px;margin:16px 0 0}
+.metastrip div{background:var(--surface);border:1px solid var(--rule);padding:13px 15px}
+.metastrip dt{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--ink-faint);margin:0 0 5px}
+.metastrip dd{margin:0;font-family:var(--sans);font-size:.94rem;font-weight:500}
+
+/* ---------- 兩欄版面 ---------- */
+.grid{display:grid;grid-template-columns:1fr;gap:0;margin-top:64px}
+@media(min-width:1020px){.grid{grid-template-columns:216px minmax(0,1fr);gap:56px}}
+nav.rail{display:none}
+@media(min-width:1020px){nav.rail{display:block;position:sticky;top:32px;align-self:start;padding-top:6px}}
+nav.rail ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+nav.rail a{display:flex;gap:10px;align-items:baseline;font-family:var(--sans);
+  font-size:.87rem;line-height:1.35;color:var(--ink-soft);text-decoration:none;
+  padding:7px 10px;border-left:2px solid var(--rule)}
+nav.rail a:hover{color:var(--accent);border-left-color:var(--accent);background:var(--accent-wash)}
+nav.rail a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav.rail .n{font-family:var(--mono);font-size:.74rem;color:var(--ink-faint)}
+
+main{min-width:0;display:flex;flex-direction:column;gap:56px}
+section{scroll-margin-top:24px}
+h2{font-size:1.42rem;font-weight:600;letter-spacing:-.012em;margin:0;
+  display:flex;gap:12px;align-items:baseline;text-wrap:balance}
+h2 .n{font-family:var(--mono);font-size:.78rem;font-weight:500;
+  color:var(--accent);letter-spacing:.08em;flex:none}
+.rule{height:1px;background:var(--rule);margin:14px 0 22px}
+h3{font-size:1.02rem;font-weight:600;margin:30px 0 8px;letter-spacing:-.004em}
+p{margin:0 0 15px;max-width:66ch}
+main ul{margin:0 0 15px;padding-left:1.15em;max-width:66ch}
+main li{margin:0 0 8px}
+strong{font-weight:600}
+
+/* ---------- verdict：核心結論，全篇僅一處 ---------- */
+.verdict{background:var(--surface);border:1px solid var(--rule-strong);
+  border-left:3px solid var(--accent);padding:26px 28px;box-shadow:var(--shadow)}
+.verdict p{font-size:1.1rem;line-height:1.58;margin:0}
+.verdict p + p{margin-top:12px;font-size:.98rem;color:var(--ink-soft)}
+
+/* ---------- 引述：附發言者與時間碼 ---------- */
+blockquote{margin:0 0 14px;padding:2px 0 2px 20px;border-left:2px solid var(--accent);
+  font-style:italic;color:var(--ink);max-width:64ch}
+blockquote p{margin:0 0 4px}
+blockquote cite{display:block;font-style:normal;font-family:var(--sans);
+  font-size:.83rem;color:var(--ink-faint);margin-top:6px}
+
+/* ---------- callouts：三型，語意不可混用 ---------- */
+.note{border:1px solid var(--rule-strong);background:var(--surface);padding:18px 20px;margin:0 0 16px}
+.note.pin{border-left:3px solid var(--accent);background:var(--accent-wash)}   /* 重點／已確定 */
+.note.flag{border-left:3px solid var(--warn);background:var(--warn-wash)}      /* 待確認／不確定 */
+.note.risk{border-left:3px solid var(--crit);background:var(--crit-wash)}      /* 風險／威脅 */
+.note p:last-child{margin-bottom:0}
+.note .lbl{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;
+  text-transform:uppercase;font-weight:600;display:block;margin-bottom:7px}
+.note.pin .lbl{color:var(--accent)}
+.note.flag .lbl{color:var(--warn)}
+.note.risk .lbl{color:var(--crit)}
+
+/* ---------- 流程圖 ---------- */
+.flow{margin:0 0 22px}
+.flow .flabel{font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--ink-faint);margin-bottom:9px}
+.chain{display:flex;flex-wrap:wrap;align-items:stretch;border:1px solid var(--rule-strong);background:var(--surface)}
+.node{flex:1 1 130px;min-width:0;padding:14px 15px;border-right:1px solid var(--rule);
+  display:flex;flex-direction:column;gap:3px}
+.node:last-child{border-right:0}
+.node .nm{font-family:var(--sans);font-weight:600;font-size:.93rem;letter-spacing:-.005em}
+.node .sub{font-family:var(--mono);font-size:.71rem;color:var(--ink-faint);letter-spacing:.04em}
+.node.new{background:var(--accent-wash)}                                        /* 尚不存在／需要新做 */
+.node.new .nm{color:var(--accent-strong)}
+
+/* ---------- 表格 ---------- */
+.tablewrap{overflow-x:auto;border:1px solid var(--rule-strong);background:var(--surface);margin:0 0 16px}
+table{border-collapse:collapse;width:100%;min-width:540px;font-size:.92rem}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
+thead th{font-family:var(--mono);font-size:10.5px;letter-spacing:.13em;
+  text-transform:uppercase;color:var(--ink-faint);font-weight:600;
+  background:var(--surface-2);border-bottom:1px solid var(--rule-strong);white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;
+  color:var(--ink-faint);width:1%;white-space:nowrap}
+td.who{font-family:var(--sans);font-size:.88rem}
+td.due{font-family:var(--mono);font-size:.82rem;color:var(--ink-soft);white-space:nowrap}
+
+/* ---------- 狀態 chip ---------- */
+.chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+  font-family:var(--mono);font-size:10.5px;font-weight:600;
+  letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border:1px solid}
+.chip::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;flex:none}
+.chip.ok{color:var(--ok);border-color:var(--ok);background:var(--ok-wash)}        /* 已確認／已定案 */
+.chip.mid{color:var(--warn);border-color:var(--warn);background:var(--warn-wash)} /* 部分／進行中 */
+.chip.wait{color:var(--ink-faint);border-color:var(--rule-strong);background:var(--surface-2)} /* 待辦／情報 */
+.chip.hot{color:var(--crit);border-color:var(--crit);background:var(--crit-wash)} /* 最急件 */
+
+/* ---------- 出席者 ---------- */
+.people{display:grid;grid-template-columns:repeat(auto-fit,minmax(232px,1fr));gap:10px;margin:0 0 16px;align-items:start}
+.org{background:var(--surface);border:1px solid var(--rule-strong);padding:16px 18px}
+.org h4{margin:0 0 11px;font-size:11px;font-family:var(--mono);
+  letter-spacing:.15em;text-transform:uppercase;color:var(--accent);font-weight:600}
+.org ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px;max-width:none}
+.org li{margin:0;font-family:var(--sans);font-size:.89rem;line-height:1.4}
+.org .role{display:block;color:var(--ink-soft);font-size:.8rem;margin-top:1px}
+.org .key{border-left:2px solid var(--accent);padding-left:9px;margin-left:-11px}  /* 決策者 */
+
+/* ---------- footer ---------- */
+footer{margin-top:76px;padding-top:26px;border-top:1px solid var(--rule);font-size:.85rem;color:var(--ink-soft)}
+footer .lbl{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--ink-faint);display:block;margin-bottom:9px}
+footer ul{padding-left:1.1em;margin:0;max-width:78ch}
+footer li{margin-bottom:6px}
+.tstamp{color:var(--accent);font-size:.85em}
+
+/* ---------- 雙語模式（可選）：第二語言整份包在 .lang-second 裡 ---------- */
+.lang-second{border-top:1px solid var(--rule-strong);margin-top:80px;padding-top:8px}
+@media print{.lang-second{break-before:page;border-top:0;margin-top:0}}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- print / PDF：對外轉發必留 ---------- */
+@media print{
+  :root{
+    --ground:#ffffff;--surface:#ffffff;--surface-2:#f1f4f3;
+    --ink:#111111;--ink-soft:#444444;--ink-faint:#666666;
+    --rule:#cccccc;--rule-strong:#999999;
+    --accent:#0B4448;--accent-strong:#0B4448;--accent-wash:#EEF4F3;
+    --ok:#245840;--ok-wash:#EDF4F0;--warn:#7A5010;--warn-wash:#F7F1E5;
+    --crit:#7C2825;--crit-wash:#F9EDEC;--shadow:none;
+  }
+  body{font-size:10.5pt;line-height:1.5}
+  .shell{max-width:none;padding:0}
+  nav.rail{display:none}
+  .grid{display:block;margin-top:26px}
+  main{display:block}
+  section{margin-bottom:26px}
+  /* 標題後面接分隔線或小標，三者都要黏住後面的內容，標題才不會單獨落在頁尾。 */
+  h2,h3,.rule,.flabel{break-after:avoid}
+  /* 長表若整塊不可分割會被整張推到次頁，所以不可分割的粒度是列（tr），表頭跨頁重複。 */
+  .verdict,.note,.flow,blockquote,footer{break-inside:avoid}
+  /* 出席者在列印時攤成單欄：多欄 grid 在分頁時各欄各自截斷，會留下大片空白。 */
+  .people{display:block}
+  .org{break-inside:avoid;margin-bottom:10px}
+  tr{break-inside:avoid}
+  thead{display:table-header-group}
+  header.mast{padding-top:0}
+  h1{font-size:23pt}
+}
+</style>
+</head>
+<body>
+
+<div class="shell">
+
+<!-- ===================== MASTHEAD ===================== -->
+<header class="mast">
+  <div class="eyebrow">
+    <span>會議記錄</span><span class="sep">/</span>
+    <span>SLOT_日期時間（含時區）</span><span class="sep">/</span>
+    <span>SLOT_另一方時區時間（不需要就刪）</span><span class="sep">/</span>
+    <span>SLOT_平台（線上會議／實體）</span>
+  </div>
+
+  <!-- 單一組織的會議改成一個會議名稱 -->
+  <h1>SLOT_甲方 <span class="times">×</span> SLOT_乙方</h1>
+
+  <!-- thesis：一句話講完結論，最好帶轉折（X 成立，但 Y）。不要寫成議程覆述。 -->
+  <p class="thesis">SLOT_會議目的一句。<b>SLOT_結論一句（含轉折）</b>——SLOT_最重要的意外或代價。</p>
+
+  <!-- metastrip：4–5 格。每格是可被追問的事實，不是形容詞。 -->
+  <dl class="metastrip">
+    <div><dt>時長</dt><dd>SLOT_時長／不詳</dd></div>
+    <div><dt>結論</dt><dd>SLOT_三到六字</dd></div>
+    <div><dt>SLOT_軸</dt><dd>SLOT_值</dd></div>
+    <div><dt>下一步</dt><dd>SLOT_值</dd></div>
+    <div><dt>我方最急件</dt><dd>SLOT_值</dd></div>
+  </dl>
+</header>
+
+<div class="grid">
+
+  <!-- 導覽列與 main 內的 section 一一對應；刪章節時同步刪這裡並重編號 -->
+  <nav class="rail" aria-label="章節導覽">
+    <ol>
+      <li><a href="#s1"><span class="n">01</span><span>核心結論</span></a></li>
+      <li><a href="#s2"><span class="n">02</span><span>SLOT_對方立場</span></a></li>
+      <li><a href="#s3"><span class="n">03</span><span>SLOT_流程或架構</span></a></li>
+      <li><a href="#s4"><span class="n">04</span><span>議程逐項對照</span></a></li>
+      <li><a href="#s5"><span class="n">05</span><span>待辦事項</span></a></li>
+      <li><a href="#s6"><span class="n">06</span><span>SLOT_風險</span></a></li>
+      <li><a href="#s7"><span class="n">07</span><span>其他事實</span></a></li>
+      <li><a href="#s8"><span class="n">08</span><span>出席者</span></a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- 01 核心結論（必填，全篇唯一的 verdict） -->
+    <section id="s1">
+      <h2><span class="n">01</span>核心結論</h2>
+      <div class="rule"></div>
+      <div class="verdict">
+        <p>SLOT_結論主句，含被限縮／被否決／被確認的那個具體事實。</p>
+        <p>SLOT_補充：會議目的（可引與會者原話）與下一階段轉往何處。</p>
+      </div>
+    </section>
+
+    <!-- 02 某一方的正式立場（有明確表態時才留） -->
+    <section id="s2">
+      <h2><span class="n">02</span>SLOT_對方立場</h2>
+      <div class="rule"></div>
+      <p>SLOT_一句話點出立場性質（技術限制？合作關係？政策？）。</p>
+
+      <blockquote>
+        <p>「SLOT_逐字稿原話，一字不改」</p>
+        <cite>SLOT_發言者（單位，推定者註明），SLOT_情境　<span class="tstamp">[SLOT_時間碼]</span></cite>
+      </blockquote>
+
+      <p>SLOT_這段話推翻或證實了先前哪個假設。</p>
+
+      <div class="note pin">
+        <span class="lbl">事前條件已成立</span>
+        <p>對應事先寫好的判斷條件「SLOT_條件原文」（出處：SLOT_文件）。<strong>SLOT_因此應停止或啟動什麼。</strong></p>
+      </div>
+    </section>
+
+    <!-- 03 流程或架構（有變動時才留） -->
+    <section id="s3">
+      <h2><span class="n">03</span>SLOT_流程或架構</h2>
+      <div class="rule"></div>
+
+      <div class="flow">
+        <div class="flabel">SLOT_路徑名 — 已確認可行</div>
+        <div class="chain">
+          <div class="node"><span class="nm">SLOT_節點</span><span class="sub">SLOT_職責</span></div>
+          <div class="node"><span class="nm">SLOT_節點</span><span class="sub">SLOT_職責</span></div>
+          <div class="node"><span class="nm">SLOT_節點</span><span class="sub">SLOT_職責</span></div>
+        </div>
+      </div>
+
+      <div class="flow">
+        <div class="flabel">SLOT_路徑名 — 需要新做</div>
+        <div class="chain">
+          <div class="node"><span class="nm">SLOT_節點</span><span class="sub">SLOT_職責</span></div>
+          <div class="node new"><span class="nm">SLOT_尚不存在的部分</span><span class="sub">尚未存在</span></div>
+          <div class="node"><span class="nm">SLOT_節點</span><span class="sub">SLOT_職責</span></div>
+        </div>
+      </div>
+
+      <h3>關鍵釐清：SLOT_先前的混淆點</h3>
+      <ul>
+        <li>SLOT_釐清後的事實</li>
+      </ul>
+
+      <div class="note flag">
+        <span class="lbl">待確認</span>
+        <p>SLOT_逐字稿無法判定之處與理由（可能誤聽？詞彙被自動替換？）<span class="tstamp">[SLOT_時間碼]</span>。建議回聽或向當事人確認。</p>
+      </div>
+    </section>
+
+    <!-- 04 議程逐項對照（有事先議程、對方的後續清單或我方必問題時最有效） -->
+    <section id="s4">
+      <h2><span class="n">04</span>議程逐項對照</h2>
+      <div class="rule"></div>
+      <p>對照 SLOT_來源（事先議程／對方的後續清單／我方必問題），逐項標註本次實際進展。</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>#</th><th>項目</th><th>會中結果</th></tr></thead>
+          <tbody>
+            <tr><td class="num">1</td><td>SLOT_議題</td>
+                <td><span class="chip ok">已確認</span><br>SLOT_一句話結果</td></tr>
+            <tr><td class="num">2</td><td>SLOT_議題</td>
+                <td><span class="chip mid">部分釐清</span><br>SLOT_一句話結果</td></tr>
+            <tr><td class="num">3</td><td>SLOT_議題</td>
+                <td><span class="chip wait">待辦</span><br>SLOT_一句話結果</td></tr>
+            <tr><td class="num">4</td><td>SLOT_議題</td>
+                <td><span class="chip hot">最急件</span><br>SLOT_一句話結果</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 05 待辦事項（必填）。負責人寫到人與單位；沒講期限寫「未定」，不自行編造 -->
+    <section id="s5">
+      <h2><span class="n">05</span>待辦事項</h2>
+      <div class="rule"></div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>#</th><th>事項</th><th>負責</th><th>期限</th><th>急迫度</th></tr></thead>
+          <tbody>
+            <tr><td class="num">1</td><td><strong>SLOT_事項</strong></td>
+                <td class="who">SLOT_人（單位）</td><td class="due">SLOT_期限／未定</td>
+                <td><span class="chip hot">最高</span></td></tr>
+            <tr><td class="num">2</td><td>SLOT_事項</td>
+                <td class="who">SLOT_人（單位）</td><td class="due">SLOT_期限／未定</td>
+                <td><span class="chip mid">中</span></td></tr>
+            <tr><td class="num">3</td><td>SLOT_事項</td>
+                <td class="who">SLOT_人（單位）</td><td class="due">未定</td>
+                <td><span class="chip wait">待前置</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note pin">
+        <span class="lbl">我方自持的項目</span>
+        <p>SLOT_無人可代勞、且我方會中已承諾的項目，以及它卡住哪一步。可引承諾當下的原話。</p>
+      </div>
+    </section>
+
+    <!-- 06 風險（沒有就整段刪，不留空殼） -->
+    <section id="s6">
+      <h2><span class="n">06</span>SLOT_風險</h2>
+      <div class="rule"></div>
+
+      <div class="note risk">
+        <span class="lbl">最重要但最容易漏掉的情報</span>
+        <p>SLOT_一句話點名威脅。若它出現在閒聊段落而非正式議程，明說——那正是它容易被漏掉的原因。</p>
+      </div>
+
+      <ul>
+        <li>SLOT_事實</li>
+      </ul>
+
+      <blockquote>
+        <p>「SLOT_逐字稿原話，一字不改」</p>
+        <cite>SLOT_發言者（職稱，推定者註明）　<span class="tstamp">[SLOT_時間碼]</span></cite>
+      </blockquote>
+
+      <p><strong>判讀</strong>：SLOT_哪個變數可控、時間壓力在哪。</p>
+    </section>
+
+    <!-- 07 其他事實 -->
+    <section id="s7">
+      <h2><span class="n">07</span>其他值得記錄的事實</h2>
+      <div class="rule"></div>
+      <ul>
+        <li><strong>SLOT_主題</strong>：SLOT_事實，附數字與時間碼。</li>
+        <li><strong>規模</strong>：SLOT_數量與時程。數字前後矛盾時標明，附 <span class="tstamp">[SLOT_時間碼]</span>。</li>
+        <li><strong>範圍</strong>：SLOT_目前談定的範圍，以及有沒有人明說要擴大。</li>
+        <li><strong>進度</strong>：SLOT_目前走到哪一步。</li>
+      </ul>
+    </section>
+
+    <!-- 08 出席者 -->
+    <section id="s8">
+      <h2><span class="n">08</span>出席者</h2>
+      <div class="rule"></div>
+      <p>SLOT_講者歸屬的依據。逐字稿沒有講者標籤時寫明：以下歸屬由上下文推定（自我介紹、被點名、問答對應），零星短句可能歸錯。</p>
+      <div class="people">
+        <div class="org">
+          <h4>SLOT_單位</h4>
+          <ul>
+            <li class="key"><strong>SLOT_姓名</strong><span class="role">SLOT_職稱 — 決策者</span></li>
+            <li><strong>SLOT_姓名</strong><span class="role">SLOT_職稱</span></li>
+          </ul>
+        </div>
+        <div class="org">
+          <h4>SLOT_單位</h4>
+          <ul><li><strong>SLOT_姓名</strong><span class="role">SLOT_職稱</span></li></ul>
+        </div>
+        <div class="org">
+          <h4>未出席但被點名</h4>
+          <ul><li><strong>SLOT_姓名</strong><span class="role">SLOT_單位 — SLOT_為何被點名</span></li></ul>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- ===================== FOOTER：來源與產製方式（必填） ===================== -->
+<!-- 這段決定這份記錄能不能當證據用。五條逐條據實填，缺哪條就寫缺哪條。 -->
+<footer>
+  <span class="lbl">來源與產製方式</span>
+  <ul>
+    <li>整理自 <code>SLOT_檔名</code>（SLOT_時長）逐字稿，SLOT_是否含會前會後的內部對話。</li>
+    <li>逐字稿來源：SLOT_產製方式與工具；音訊由 SLOT_本機或哪個服務處理（不知道就寫「不詳」）；詞彙校正 SLOT_做過哪些（沒做就寫「未做」）。</li>
+    <li>引述查核：SLOT_據實填寫查核範圍與結果（沒有使用引述就寫「本份未使用引述」）。</li>
+    <li>SLOT_N 處不確定已於內文標註：<code>SLOT_詞</code> <span class="tstamp">[SLOT_時間碼]</span>。</li>
+    <li>講者歸屬：SLOT_依據（上下文推定／逐字稿自帶標籤，是否核對過）。</li>
+  </ul>
+</footer>
+
+<!--
+  雙語模式（對外轉發時才用）：主要讀者的語言在前；另一語言把整份結構再寫一次，包在
+  <div class="lang-second" lang="語言代碼"> 裡，放在 footer 之前，列印時自動分頁。
+  第二份的 section id 加後綴，避免重複。只給內部看時整段不要。
+-->
+</div>
+</body>
+</html>
