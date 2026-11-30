@@ -92,7 +92,8 @@ class SkillProse(unittest.TestCase):
             p.parent.name for p in (plugin / "skills").glob("*/SKILL.md")}
         named = set(re.findall(r"/exo:([a-z-]+)", text))
         self.assertTrue(named <= known, f"unknown /exo: commands {sorted(named - known)}")
-        others = re.findall(r"(?<![\w./`])/(?!exo:)[a-z]+:[a-z-]+", text)
+        # Backticked mentions count too.
+        others = re.findall(r"(?<![\w./])/(?!exo:)[a-z]+:[a-z-]+", text)
         self.assertEqual(others, [], "slash commands outside this plugin")
 
     def test_no_environment_specific_paths_or_ids(self):
