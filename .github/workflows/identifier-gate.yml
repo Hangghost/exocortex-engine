@@ -83,3 +83,48 @@ jobs:
       # Identifier gate and /exo:project core (tests/test_*.py); synthetic data only.
       - name: Unit tests (synthetic data only)
         run: python -m unittest discover -s tests -v
+
+  peripheral-deps:
+    # The exo-docs skills with their third-party packages installed. The tests job installs
+    # nothing, so these tests skip there; here a skip fails the job, because it would mean the
+    # packages did not install. Synthetic data only; the tests themselves use no network.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the exo-docs requirements
+        run: >-
+          python -m pip install
+          -r plugins/exo-docs/skills/meeting-minutes/requirements.txt
+          -r plugins/exo-docs/skills/pdf-to-editable/requirements.txt
+          -r plugins/exo-docs/skills/pdf-simp-to-trad/requirements.txt
+      - name: Install Chromium with its system libraries
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium
+        if: runner.os != 'Linux'
+        run: python -m playwright install chromium
+      - name: exo-docs tests, none skipped
+        shell: python
+        working-directory: tests
+        run: |
+          import sys
+          import unittest
+
+          sys.path.insert(0, ".")
+          names = ["test_meeting_minutes", "test_pdf_to_editable", "test_pdf_simp_to_trad"]
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          if result.skipped:
+              print(f"::error::{len(result.skipped)} test(s) skipped although the packages are installed")
+          sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)

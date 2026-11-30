@@ -168,6 +168,7 @@ Exit codes: `0` clean, `1` identifiers found, `2` the gate could not check.
 | CI | `identifier-gate / gate` | the same as `pre-push`, for everything reachable from `HEAD` |
 | CI | `identifier-gate / gate` | every file in `.githooks` is mode `100755` (git silently skips a hook that is not executable) |
 | CI | `identifier-gate / tests` | unit tests on `ubuntu-latest` and `windows-latest` |
+| CI | `identifier-gate / peripheral-deps` | the `exo-docs` tests with their packages and Chromium installed, on both systems; a skip fails it |
 
 `git commit --no-verify` skips the local commit hooks; `pre-push` and CI are the backstops.
 CI runs after the push, so it detects rather than prevents: keep the local hooks installed.
