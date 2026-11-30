@@ -1,0 +1,367 @@
+"""The exo PreToolUse hook that guards workspace invariants (docs/exo-guard.md).
+
+Medium tests: they start the real `node plugins/exo/hooks/guard.mjs` with a synthetic PreToolUse
+input against a synthetic workspace under a temp dir. Silence is both "allowed" and "broken", so
+every silent expectation sits next to a deny that proves the same layout is being judged.
+node is required: missing node fails under CI and is skipped elsewhere."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from _workspace import SRC, WorkspaceCase
+
+from exocortex_engine.generated_files import CONTEXTS_INDEX_FILES, CONTEXTS_INDEX_PATH_RE, is_contexts_index_path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOKS = ROOT / "plugins" / "exo" / "hooks"
+HOOK = HOOKS / "guard.mjs"
+CARDS = {c["id"]: c for c in json.loads((HOOKS / "guard-cards.json").read_text(encoding="utf-8"))}
+NODE = shutil.which("node")
+CASELESS = sys.platform in ("win32", "darwin")
+
+TOML_OK = '[executor]\npython = "./.venv/bin/python"\nenv = { PYTHONUTF8 = "1" }\n'
+RUN = "-m exocortex_engine.day push"
+BARE = f"python {RUN}"
+
+
+def node_gate() -> None:
+    if NODE:
+        return
+    if os.environ.get("CI"):
+        raise AssertionError("node not found: the guard hook tests need node on PATH (CI must provide it)")
+    raise unittest.SkipTest("node not found: guard hook tests NOT run (install node to run them)")
+
+
+class GuardCase(unittest.TestCase):
+    def setUp(self) -> None:
+        node_gate()
+        self.tmp = Path(tempfile.mkdtemp(prefix="exo-guard-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ws = self.tmp / "workspace"
+        self.plain = self.tmp / "plain"
+        for d in (self.ws / ".exocortex", self.ws / "projects", self.plain):
+            d.mkdir(parents=True)
+        self.toml()
+
+    def toml(self, text: str = TOML_OK) -> None:
+        (self.ws / ".exocortex" / "instance.toml").write_bytes(text.encode("utf-8"))
+
+    def raw(self, stdin: str, *, project: Path | None = None, hook: Path = HOOK) -> dict | None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
+        if project is not None:
+            env["CLAUDE_PROJECT_DIR"] = str(project)
+        p = subprocess.run([NODE, str(hook)], input=stdin, capture_output=True, text=True, encoding="utf-8",
+                           env=env, cwd=str(self.tmp), timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else None
+
+    def call(self, tool: str, tool_input: dict, *, cwd: Path | None = None, project: Path | None = None, **kw):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+                   "cwd": str(cwd or self.ws)}
+        return self.raw(json.dumps(payload), project=project or self.ws, **kw)
+
+    def sh(self, command: str, tool: str = "Bash", **kw):
+        return self.call(tool, {"command": command}, **kw)
+
+    def write(self, path: str, tool: str = "Write", **kw):
+        return self.call(tool, {"file_path": path}, **kw)
+
+    def run_card(self, card: dict, example: str, **kw):
+        return self.sh(example, **kw) if card["tool"] == "shell" else self.write(str(self.ws / example), **kw)
+
+    @staticmethod
+    def ids(out: dict | None) -> list[str]:
+        text = (out or {}).get("permissionDecisionReason", "") + (out or {}).get("additionalContext", "")
+        return re.findall(r"\[exo guard (\w+) · I\d+\]", text)
+
+    def assertDenied(self, out, *ids: str) -> str:
+        self.assertEqual((out or {}).get("permissionDecision"), "deny", out)
+        self.assertEqual(sorted(self.ids(out)), sorted(ids), out)
+        return out["permissionDecisionReason"]
+
+    def assertSilent(self, commands, **kw) -> None:
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIsNone(self.sh(command, **kw))
+
+
+class Cards(GuardCase):
+    def test_card_file(self) -> None:
+        self.assertEqual(list(CARDS), ["G1", "G2", "G3", "G4", "G5", "G6", "G7a", "G7b"])
+        for cid, card in CARDS.items():
+            self.assertEqual(card["strength"], "annotate" if cid == "G4" else "deny", cid)
+            self.assertTrue(card["positive"] and card["negative"] and card["invariant"] and card["message"], cid)
+
+    def test_every_positive_and_negative_example(self) -> None:
+        for cid, card in CARDS.items():
+            for example in card["positive"]:
+                with self.subTest(card=cid, hit=example):
+                    out = self.run_card(card, example)
+                    self.assertIn(cid, self.ids(out))
+                    self.assertEqual(out["hookEventName"], "PreToolUse")
+                    if card["strength"] == "deny":
+                        self.assertEqual(out["permissionDecision"], "deny")
+                    else:  # never "allow": that would skip the user's permission prompt
+                        self.assertEqual(set(out), {"hookEventName", "additionalContext"})
+            for example in card["negative"]:
+                with self.subTest(card=cid, miss=example):
+                    self.assertNotIn(cid, self.ids(self.run_card(card, example)))
+
+    def test_outside_a_workspace_every_example_is_silent(self) -> None:
+        for cid, card in CARDS.items():
+            for example in card["positive"]:
+                with self.subTest(card=cid, example=example):
+                    args = {"command": example} if card["tool"] == "shell" else {"file_path": str(self.plain / example)}
+                    tool = "Bash" if card["tool"] == "shell" else "Write"
+                    self.assertIsNone(self.call(tool, args, cwd=self.plain, project=self.plain))
+
+    def test_g7b_matches_generated_files(self) -> None:
+        self.assertEqual(CARDS["G7b"]["pattern"], CONTEXTS_INDEX_PATH_RE.pattern)
+        paths = [f"contexts/{d}/{n}" for d in ("work_logs", "new-folder") for n in sorted(CONTEXTS_INDEX_FILES)]
+        paths += ["contexts/work_logs/INDEX_old.md", "contexts/a/b/INDEX.md", "contexts/INDEX.md", "x/contexts/a/INDEX.md"]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.ids(self.write(str(self.ws / path))) == ["G7b"], is_contexts_index_path(path))
+
+
+class ShellParsing(GuardCase):
+    def test_trigger_words_inside_text_do_not_hit(self) -> None:
+        body = "git reset --hard\ngit push -f\nit's git stash\npython -m exocortex_engine.day push\n"
+        self.assertSilent([
+            f"cat > /tmp/note <<'EOF'\n{body}EOF",
+            f"cat <<-END >> notes.md\n\t{body}\tEND\necho done",
+            f"git commit -m \"$(cat <<'EOF'\n{body}EOF\n)\"",
+            "git commit -m 'docs: never git reset --hard; git push --force && git checkout project/alpha'",
+            "grep -rn 'git clean -fd\\|git stash' docs/ | head",
+            'echo "run: git push --force" # then git reset --hard',
+            "ls # ; git checkout project/alpha",
+            "rg -e \"git merge project/alpha\" .",
+            "git log --oneline > project/alpha 2>&1",
+            "echo $((1<<2))\necho git",
+        ])
+
+    def test_compound_forms_still_hit(self) -> None:
+        for command, card in [
+            ("cd projects && git reset --hard", "G3"),
+            ("(git push -f)", "G6"),
+            ("echo done; git checkout project/alpha", "G1"),
+            ("true || git merge project/alpha", "G2"),
+            ("git status 2>&1 | tee log && git clean -fdx", "G3"),
+            ("env GIT_PAGER=cat git -c core.pager=cat -C . push --force", "G6"),
+            ("if true; then git reset --hard; fi", "G3"),
+            ("x=$(git reset --hard)", "G3"),
+            ('echo "`git push -f`"', "G6"),
+            ("cat <<EOF\ntext\nEOF\ngit push \\\n  --force", "G6"),
+            ("grep x <<< word\ngit reset --hard", "G3"),
+            ("timeout 60 /usr/bin/git reset --hard", "G3"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), card)
+
+    def test_several_hits_share_one_deny_and_deny_wins_over_annotate(self) -> None:
+        self.assertDenied(self.sh("git reset --hard project/alpha"), "G2", "G3")
+        self.assertDenied(self.sh("git stash && git push -f"), "G6")
+
+    def test_unsplittable_command_falls_back_to_whole_string(self) -> None:
+        self.assertDenied(self.sh('git reset --hard "unterminated'), "G3")
+        self.assertDenied(self.sh("echo 'x ; git push -f"), "G6")  # over-blocking is the chosen side
+        self.assertIsNone(self.sh(f'{BARE} "unterminated'))  # the interpreter card prefers to miss
+
+    def test_documented_reads_and_recovery_commands_are_not_blocked(self) -> None:
+        self.assertSilent([
+            "git show project/alpha:projects/alpha/PROJECT.md",
+            "git show main:projects/INDEX.md",
+            'git grep -l -E "^project:[[:space:]]*alpha[[:space:]]*$" main -- contexts/work_logs/',
+            "git log --oneline --left-right project/alpha...origin/project/alpha",
+            "git rev-parse --show-toplevel",
+            "git merge --ff-only origin/main",
+            "git checkout -- contexts/work_logs/INDEX.md",
+            "git branch content/2026-03-09 origin/content/2026-03-09",
+            "git switch main",
+            "PYTHONUTF8=1 ./.venv/bin/python -m exocortex_engine.day survey --fetch --json",
+        ])
+
+    def test_powershell(self) -> None:
+        self.toml("[executor]\npython = './.venv/Scripts/python.exe'\n")
+        ps = {"tool": "PowerShell"}
+        self.assertSilent([
+            f'$env:PYTHONUTF8="1"; .\\.venv\\Scripts\\python.exe {RUN}',
+            f'& ".\\.venv\\Scripts\\python.exe" {RUN}',
+            "git commit -m @'\ngit reset --hard\nit's fine\n'@",
+            "Write-Output 'don''t git push -f' <# git push -f #>",
+        ], **ps)
+        self.assertDenied(self.sh("if ($?) { git reset --hard }", **ps), "G3")
+        self.assertDenied(self.sh("$out = git push --force", **ps), "G6")
+        reason = self.assertDenied(self.sh(BARE, **ps), "G5")
+        self.assertIn(f"\n& './.venv/Scripts/python.exe' {RUN}\n", reason)
+
+
+class Interpreter(GuardCase):
+    def fixed(self, reason: str) -> str:
+        return next(line for line in reason.splitlines() if "-m exocortex_engine" in line and "[exo guard" not in line)
+
+    def test_deny_message_carries_a_line_that_is_then_allowed(self) -> None:
+        line = self.fixed(self.assertDenied(self.sh('python -m exocortex_engine.project load "two words"'), "G5"))
+        self.assertEqual(line, 'PYTHONUTF8=1 ./.venv/bin/python -m exocortex_engine.project load "two words"')
+        self.assertIsNone(self.sh(line))
+        moved = self.fixed(self.assertDenied(self.sh(BARE, cwd=self.ws / "projects"), "G5"))
+        self.assertEqual(moved, f"cd {self.quoted(self.ws)} && PYTHONUTF8=1 ./.venv/bin/python {RUN}")
+        self.assertIsNone(self.sh(moved, cwd=self.ws / "projects"))
+
+    @staticmethod
+    def quoted(path: Path) -> str:
+        return str(path) if re.fullmatch(r"[\w./~:=@+-]+", str(path)) else f"'{path}'"
+
+    def test_env_tables_and_quoting(self) -> None:
+        (self.ws / "my env").mkdir()
+        (self.ws / "my env" / "python").touch()
+        self.toml('[executor]\npython = "./my env/python"\n\n[executor.env]\nPYTHONUTF8 = "1"\nNOTE = "a b"\n')
+        line = self.fixed(self.assertDenied(self.sh(f"uv run python {RUN}"), "G5"))
+        self.assertEqual(line, f"PYTHONUTF8=1 NOTE='a b' './my env/python' {RUN}")
+        self.assertIsNone(self.sh(line))
+
+    @unittest.skipIf(os.name == "nt", "runs the suggested line with sh")
+    def test_suggested_line_runs(self) -> None:
+        self.toml(f"[executor]\npython = '{sys.executable}'\nenv = {{ PYTHONPATH = '{SRC}', PYTHONUTF8 = \"1\" }}\n")
+        line = self.fixed(self.assertDenied(self.sh("py -m exocortex_engine.project version"), "G5"))
+        p = subprocess.run(["sh", "-c", line], cwd=self.ws, capture_output=True, text=True, encoding="utf-8")
+        self.assertRegex(p.stdout, r"^version: \d", p.stderr)
+
+    def test_executor_spellings(self) -> None:
+        for python in ("./.venv/bin/python", ".venv\\Scripts\\python.exe"):
+            self.toml(f"[executor]\npython = '{python}'\n")
+            posix = python.replace("\\", "/")
+            self.assertSilent([f"{python} {RUN}", f'"{python}" {RUN}', f"{posix.removesuffix('.exe')} {RUN}",
+                               f"{self.ws.as_posix()}/{posix} {RUN}", f"{self.ws.resolve().as_posix()}/{posix} {RUN}"])
+            self.assertSilent([f"../{posix} {RUN}"], cwd=self.ws / "projects")
+            self.assertDenied(self.sh(BARE), "G5")
+        self.toml('[executor]\npython = "python3"\n')
+        self.assertSilent([f"python3 {RUN}", f"/usr/bin/python3 {RUN}"])
+        self.assertDenied(self.sh(BARE), "G5")
+
+    def test_executor_that_cannot_be_compared_is_not_enforced(self) -> None:
+        for python in ("py -3.11", "uv run python", "$VENV/bin/python"):
+            with self.subTest(executor=python):
+                self.toml(f"[executor]\npython = '{python}'\n")
+                self.assertSilent([BARE, f"uv run {RUN}"])
+
+
+class Settings(GuardCase):
+    def assertOnlyInterpreterSkipped(self) -> None:
+        self.assertIsNone(self.sh(BARE))
+        self.assertDenied(self.sh("git reset --hard"), "G3")
+
+    def test_unusable_instance_toml_skips_only_the_interpreter_card(self) -> None:
+        for name, text in {
+            "unterminated string": '[executor]\npython = "./.venv/bin/python\n',
+            "broken elsewhere": TOML_OK + "[other\n",
+            "unterminated array": TOML_OK + "x = [1,\n",
+            "no executor": "contract = 1\n",
+            "empty": "",
+        }.items():
+            with self.subTest(case=name):
+                self.toml(text)
+                self.assertOnlyInterpreterSkipped()
+
+    def test_valid_variants_keep_the_interpreter_card(self) -> None:
+        for name, text in {
+            "bom, crlf, comments": "﻿# c\r\n[executor] # c\r\npython = './x' # \"c\r\n",
+            "inline table": 'executor = { python = "./x" }\n',
+            "other tables": TOML_OK + '[[item]]\nn = 1\nd = 2026-01-01\n[persona]\nplugin = "a@b"\ns = "[#"\n',
+        }.items():
+            with self.subTest(case=name):
+                self.toml(text)
+                self.assertDenied(self.sh(BARE), "G5")
+
+    def test_disabled_and_disable(self) -> None:
+        for text in ("[guard]\nenabled = false\n", "[guard]\nenabled = false\n[broken\n"):
+            self.toml(TOML_OK + text)
+            self.assertSilent(["git reset --hard", BARE, "git stash"])
+            self.assertIsNone(self.write(str(self.ws / "inbox" / "todos.md")))
+        for text in ('disable = ["G4", "G7a"]', "disable = [\n  'G4', # why\n  'G7a',\n]"):
+            self.toml(f"{TOML_OK}[guard]\nenabled = true\n{text}\n")
+            self.assertSilent(["git stash"])
+            self.assertIsNone(self.write(str(self.ws / "inbox" / "todos.md")))
+            self.assertDenied(self.sh("git reset --hard"), "G3")
+            self.assertDenied(self.sh(BARE), "G5")
+
+
+class Wiring(GuardCase):
+    def test_workspace_comes_from_project_dir_then_cwd(self) -> None:
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(self.ws / "projects")}
+        self.assertDenied(self.raw(json.dumps(payload)), "G3")  # walks up from cwd
+        self.assertIsNone(self.raw(json.dumps(payload), project=self.plain))
+        self.assertDenied(self.sh("git reset --hard", cwd=self.plain), "G3")
+
+    def test_write_tools_and_path_spellings(self) -> None:
+        todos = self.ws / "inbox" / "todos.md"
+        for tool in ("Write", "Edit", "MultiEdit"):
+            self.assertDenied(self.write(str(todos), tool), "G7a")
+        for path in (str(todos.resolve()), "../inbox/todos.md", str(self.ws / "projects" / ".." / "inbox" / "todos.md")):
+            with self.subTest(path=path):
+                self.assertDenied(self.write(path, cwd=self.ws / "projects"), "G7a")
+        upper = self.write(str(self.ws / "Inbox" / "TODOS.md"))
+        self.assertEqual(self.ids(upper), ["G7a"] if CASELESS else [])
+        self.assertIsNone(self.write(str(todos), "Read"))
+
+    def test_fail_open(self) -> None:
+        self.assertDenied(self.sh("git reset --hard"), "G3")  # control
+        for stdin in ("", "not json", "null", "[]", "{}"):
+            with self.subTest(stdin=stdin):
+                self.assertIsNone(self.raw(stdin, project=self.ws))
+        for tool_input in ({}, {"command": 5}, {"file_path": None}):
+            self.assertIsNone(self.call("Bash", tool_input))
+
+    def test_broken_card_file_passes_everything_and_a_bad_card_is_dropped(self) -> None:
+        hook = self.tmp / "copy" / "guard.mjs"
+        hook.parent.mkdir()
+        shutil.copy(HOOK, hook)
+        cards = hook.with_name("guard-cards.json")
+        for text in (None, "{ not json", '{"cards": []}', "[null]"):
+            with self.subTest(cards=text):
+                if text is not None:
+                    cards.write_text(text, encoding="utf-8")
+                self.assertIsNone(self.sh("git reset --hard", hook=hook))
+        cards.write_text(json.dumps([{**CARDS["G6"], "pattern": "("}, CARDS["G3"]]), encoding="utf-8")
+        self.assertDenied(self.sh("git reset --hard && git push -f", hook=hook), "G3")
+
+    def test_hooks_json(self) -> None:
+        group, = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertEqual(group["matcher"], "Bash|PowerShell|Write|Edit|MultiEdit")
+        self.assertEqual([(h["type"], h["command"]) for h in group["hooks"]],
+                         [("command", 'node "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"')])
+
+
+class SurveySuggestion(WorkspaceCase):
+    def test_the_command_survey_suggests_is_not_blocked(self) -> None:
+        node_gate()
+        branch = "content/2026-03-09"
+        self.git("switch", "-q", "-c", branch)
+        self.write("contexts/notes/a.md", "---\nl0: a\n---\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "synthetic")
+        self.git("push", "-q", "origin", branch)
+        self.git("switch", "-q", "main")
+        self.git("branch", "-q", "-D", branch)
+        self.write(".exocortex/instance.toml", TOML_OK)
+        survey = subprocess.run([sys.executable, "-m", "exocortex_engine.day", "survey", "--json",
+                                 "--today", self.TODAY, "--now", "09:00"],
+                                cwd=self.ws, env=self.env, capture_output=True, text=True, encoding="utf-8", check=True)
+        command, = [f["suggest"]["command"] for f in json.loads(survey.stdout)["findings"]
+                    if f["rule"] == "content-branch-remote-only"]
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.ws)})
+        p = subprocess.run([NODE, str(HOOK)], input=payload, capture_output=True, text=True, encoding="utf-8",
+                           env={**self.env, "CLAUDE_PROJECT_DIR": str(self.ws)})
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

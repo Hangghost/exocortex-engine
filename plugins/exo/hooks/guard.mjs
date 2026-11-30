@@ -1,0 +1,605 @@
+// PreToolUse hook: stop an action that breaks a workspace invariant while it is being taken.
+// Contract: docs/exo-guard.md. Cards: guard-cards.json. Node built-ins only.
+//
+// Acts only inside a workspace (walking up to .exocortex/instance.toml). Two strengths: deny
+// and annotate. Fail-open: anything unexpected (bad stdin, broken card file, internal error)
+// exits 0 with no output. It never writes anything.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const CASELESS = process.platform === "win32" || process.platform === "darwin";
+const fold = (s) => (CASELESS ? s.toLowerCase() : s);
+const isTable = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+
+// ---- workspace and instance.toml --------------------------------------------
+
+// Same walk as check-persona.mjs.
+function findInstanceToml(startDir) {
+  let dir = path.resolve(startDir);
+  for (;;) {
+    const file = path.join(dir, ".exocortex", "instance.toml");
+    if (fs.existsSync(file)) return { file, workspace: dir };
+    const up = path.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+// The TOML needed here: table headers and key = value with strings, scalars, arrays and inline
+// tables, each value rewritten as JSON. A statement it cannot read marks the document broken
+// and is skipped; the rest is still read.
+function readToml(text) {
+  const src = text.replace(/^﻿/, "");
+  const data = {};
+  let table = [];
+  let broken = false;
+  let statement = [];
+  let depth = 0;
+  const unquote = (t) => t.replace(/^(["'])(.*)\1$/, "$2");
+  const json = (token, k, all) => {
+    if (token === "=") return ":";
+    if (all[k + 1] === "=") return JSON.stringify(unquote(token)); // a key of an inline table
+    if (token.length > 1 && token.startsWith("'")) return JSON.stringify(unquote(token));
+    return /^[+-]?(\d[\w.:+-]*|inf|nan)$/.test(token) ? JSON.stringify(token) : token;
+  };
+  const close = () => {
+    const tokens = statement.filter((t) => t !== "\n");
+    statement = [];
+    if (!tokens.length) return;
+    try {
+      if (tokens[0] === "[") {
+        const edge = tokens[1] === "[" ? 2 : 1; // [[array]] tables are read and ignored
+        table = ["?"]; // an unreadable header must not leave keys in the previous table
+        if (tokens.length !== 2 * edge + 1 || tokens.at(-1) !== "]") throw new SyntaxError("toml header");
+        table = edge === 2 ? ["[[]]"] : unquote(tokens[1]).split(".");
+        return;
+      }
+      if (tokens[1] !== "=") throw new SyntaxError("toml key");
+      const value = JSON.parse(tokens.slice(2).map(json).join(" ").replace(/, (?=[\]}])/g, ""));
+      const parts = [...table, ...unquote(tokens[0]).split(".")];
+      let into = data;
+      for (const p of parts.slice(0, -1)) into = isTable(into[p]) ? into[p] : (into[p] = {});
+      into[parts.at(-1)] = value;
+    } catch {
+      broken = true;
+    }
+  };
+  // Strings, comments, punctuation, newlines, bare words; a lone quote falls through to \S.
+  const tokens = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*|[[\]{},=\n]|[^\s"'#[\]{},=]+|\S/g;
+  for (const [token] of src.matchAll(tokens)) {
+    if (token.startsWith("#")) continue;
+    if (token === "[" || token === "{") depth += 1;
+    if (token === "]" || token === "}") depth -= 1;
+    // A newline ends the statement unless a value's array is still open.
+    if (token === "\n" && (depth <= 0 || statement[0] === "[")) {
+      close();
+      depth = 0;
+    } else statement.push(token);
+  }
+  if (depth > 0) broken = true;
+  close();
+  return { data, broken };
+}
+
+// executor is null (G5 skipped) when the file is broken or has no usable [executor].python.
+function loadConfig(file) {
+  let toml = { data: {}, broken: true };
+  try {
+    toml = readToml(fs.readFileSync(file, "utf8"));
+  } catch {
+    // unreadable: the other cards stay on with default settings
+  }
+  const { executor, guard } = toml.data;
+  const python = executor?.python;
+  const disable = guard?.disable;
+  return {
+    enabled: guard?.enabled !== false,
+    disabled: new Set(Array.isArray(disable) ? disable : []),
+    executor: !toml.broken && typeof python === "string" && python.trim()
+      ? { python, env: isTable(executor.env) ? executor.env : {} }
+      : null,
+  };
+}
+
+// ---- command splitting ------------------------------------------------------
+
+// Split a command line into segments, one list of words per simple command. Separators are
+// ; && || | & newlines and parentheses (braces too in PowerShell). Heredoc bodies, comments and
+// redirections are dropped; $(...), backticks and <(...) become segments of their own. A word
+// keeps its unquoted `value` and its source text `raw`. Throws on an unclosed quote or
+// substitution. `ps` switches to PowerShell quoting (backtick escapes, backslash is literal).
+function splitCommand(src, ps) {
+  const escape = ps ? "`" : "\\";
+  const segments = [];
+  const unparsable = () => {
+    throw new SyntaxError("command");
+  };
+
+  // Reads from `i` up to `closer` (")" or a backtick; null = end of string).
+  function scan(i, closer) {
+    let words = [];
+    let word = null;
+    let redirect = false;
+    let depth = 0;
+    const heredocs = [];
+    const add = (text, from, to) => {
+      word ??= { value: "", start: from };
+      word.value += text;
+      word.end = to;
+    };
+    const endWord = () => {
+      if (!word) return;
+      if (redirect) redirect = false; // the redirect target is not an argument
+      else words.push({ value: word.value, raw: src.slice(word.start, word.end) });
+      word = null;
+    };
+    const endSegment = () => {
+      endWord();
+      redirect = false;
+      if (words.length) segments.push(words);
+      words = [];
+    };
+    // A substitution at src[from]: its commands are scanned as separate segments.
+    const substitute = (from, bodyAt, close) => {
+      const end = scan(bodyAt, close);
+      add("$()", from, end);
+      return end;
+    };
+    const doubleQuoted = (from) => {
+      add("", from, from + 1);
+      let j = from + 1;
+      while (j < src.length) {
+        const c = src[j];
+        const n = src[j + 1] ?? "";
+        if (c === '"') {
+          if (ps && n === '"') {
+            add('"', from, j + 2);
+            j += 2;
+            continue;
+          }
+          add("", from, j + 1);
+          return j + 1;
+        }
+        if (c === escape && (ps || '$`"\\\n'.includes(n))) {
+          add(n === "\n" ? "" : n, from, j + 2);
+          j += 2;
+        } else if (c === "$" && n === "(") {
+          j = substitute(from, j + 2, ")");
+        } else if (!ps && c === "`") {
+          j = substitute(from, j + 1, "`");
+        } else {
+          add(c, from, j + 1);
+          j += 1;
+        }
+      }
+      return unparsable();
+    };
+    const skipHeredocs = () => {
+      for (const h of heredocs.splice(0)) {
+        while (i < src.length) {
+          let nl = src.indexOf("\n", i);
+          if (nl < 0) nl = src.length;
+          const full = src.slice(i, nl).replace(/\r$/, "");
+          const line = h.tabs ? full.replace(/^\t+/, "") : full;
+          if (line === h.delim) {
+            i = nl + 1;
+            break;
+          }
+          if (closer === ")" && line.startsWith(`${h.delim})`)) {
+            i += full.length - line.length + h.delim.length;
+            break;
+          }
+          i = nl + 1;
+        }
+      }
+    };
+
+    while (i < src.length) {
+      const c = src[i];
+      const n = src[i + 1] ?? "";
+      if (c === closer && (closer === "`" || depth === 0)) {
+        endSegment();
+        return i + 1;
+      }
+      let m;
+      if (c === escape) {
+        if (n === "\r" && src[i + 2] === "\n") i += 3; // line continuation
+        else {
+          if (n !== "\n") add(n, i, i + 2);
+          i += 2;
+        }
+      } else if (c === "'") {
+        let j = src.indexOf("'", i + 1);
+        while (ps && j >= 0 && src[j + 1] === "'") j = src.indexOf("'", j + 2);
+        if (j < 0) unparsable();
+        const body = src.slice(i + 1, j);
+        add(ps ? body.replaceAll("''", "'") : body, i, j + 1);
+        i = j + 1;
+      } else if (c === '"') {
+        i = doubleQuoted(i);
+      } else if (ps && c === "@" && (n === "'" || n === '"') && /^[ \t\r]*\n/.test(src.slice(i + 2))) {
+        const j = src.indexOf(`\n${n}@`, i + 2); // PowerShell here-string
+        if (j < 0) unparsable();
+        add("$()", i, j + 3);
+        i = j + 3;
+      } else if (c === "$" && n === "(" && src[i + 2] === "(") {
+        const j = src.indexOf("))", i + 3); // arithmetic: no commands inside
+        if (j < 0) unparsable();
+        add("$()", i, j + 2);
+        i = j + 2;
+      } else if ((c === "$" || c === "<" || c === ">") && n === "(") {
+        i = substitute(i, i + 2, ")");
+      } else if (!ps && c === "`") {
+        i = substitute(i, i + 1, "`");
+      } else if (ps && c === "<" && n === "#") {
+        const j = src.indexOf("#>", i + 2);
+        i = j < 0 ? src.length : j + 2;
+      } else if (c === "#" && !word) {
+        const j = src.indexOf("\n", i);
+        i = j < 0 ? src.length : j;
+      } else if (!ps && c === "<" && (m = /^<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|()<>'"]+))/.exec(src.slice(i)))) {
+        endWord();
+        heredocs.push({ tabs: m[1] === "-", delim: m[2] ?? m[3] ?? m[4] });
+        i += m[0].length;
+      } else if (c === "<" || c === ">" || (c === "&" && n === ">")) {
+        if (word && /^(\d+|\*)$/.test(word.value)) word = null; // the fd of 2>file
+        else endWord();
+        i += /^(?:<<<|&>>?|[<>]+[&|]?)/.exec(src.slice(i))[0].length;
+        redirect = true;
+      } else if (c === "\n") {
+        endSegment();
+        i += 1;
+        skipHeredocs();
+      } else if (";|&()".includes(c) || (ps && (c === "{" || c === "}"))) {
+        endSegment();
+        if (c === "(") depth += 1;
+        if (c === ")" && depth > 0) depth -= 1;
+        i += 1;
+      } else if (c === " " || c === "\t" || c === "\r") {
+        endWord();
+        i += 1;
+      } else {
+        add(c, i, i + 1);
+        i += 1;
+      }
+    }
+    if (closer) unparsable();
+    endSegment();
+    return i;
+  }
+
+  scan(0, null);
+  return segments;
+}
+
+// Used when splitting fails: every `git` word anywhere starts a segment, so a git card errs on
+// the side of firing. The interpreter card is skipped on this path (it prefers to miss).
+function roughSegments(command) {
+  return command.split(/[;&|\n()`]+/).flatMap((chunk) => {
+    const words = chunk.split(/\s+/).map((w) => w.replace(/["']/g, "")).filter(Boolean).map((value) => ({ value, raw: value }));
+    return words.flatMap((w, k) => (/(^|[\\/])git(\.exe)?$/i.test(w.value) ? [words.slice(k)] : []));
+  });
+}
+
+// Words that may precede the program of a segment, with the flags of theirs that take a value.
+const PREFIXES = new Map(
+  Object.entries({
+    env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+    sudo: ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D"],
+    exec: ["-a"],
+    timeout: ["-s", "--signal", "-k", "--kill-after"],
+    command: [], nohup: [], time: [], if: [], then: [], elif: [], else: [], while: [], until: [], do: [], "!": [], "{": [],
+  }),
+);
+
+// The program a segment runs: { name, word, args }, or null.
+function programOf(words, ps) {
+  let k = 0;
+  let prefix = "";
+  for (; k < words.length; k++) {
+    const v = words[k].value;
+    if (/^[A-Za-z_]\w*\+?=/.test(v)) continue;
+    if (ps && v.startsWith("$") && words[k + 1]?.value === "=") k += 1;
+    else if (PREFIXES.has(v)) prefix = v;
+    else if (prefix && v.startsWith("-")) k += PREFIXES.get(prefix).includes(v) ? 1 : 0;
+    else if (!(prefix === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(v))) break;
+  }
+  const word = words[k];
+  if (!word) return null;
+  const name = word.value.split(/[\\/]/).pop().replace(/\.exe$/i, "").toLowerCase();
+  return { name, word, args: words.slice(k + 1) };
+}
+
+// ---- what a segment does ----------------------------------------------------
+
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+
+function gitCall(words) {
+  let k = 0;
+  while (k < words.length && words[k].value.startsWith("-")) k += GIT_VALUE_OPTIONS.has(words[k].value) ? 2 : 1;
+  if (k >= words.length) return null;
+  const args = words.slice(k + 1).map((w) => w.value);
+  if (args.includes("-h") || args.includes("--help")) return null;
+  return { subject: words[k].value, args };
+}
+
+// The engine module an interpreter segment runs: { subject, rest }, or null.
+function engineCall({ name, args }) {
+  const found = (subject, k) => (/^exocortex_engine(\.\w+)*$/.test(subject) ? { subject, rest: args.slice(k) } : null);
+  if (name === "uv") {
+    const run = args.findIndex((w) => w.value === "run");
+    if (run < 0) return null;
+    for (let k = run + 1; k < args.length; k++) {
+      const hit = found(args[k].value.replace(/^-m/, ""), k + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  // The interpreter's own options end at -c, -m or the first operand.
+  for (let k = 0; k < args.length; k++) {
+    const v = args[k].value;
+    const m = /^-[bBdEhiIOPqRsSuvx]*m(.*)$/.exec(v);
+    if (m) return m[1] ? found(m[1], k + 1) : found(args[k + 1]?.value ?? "", k + 2);
+    if (v === "-W" || v === "-X") k += 1;
+    else if (!v.startsWith("-") || /^-[bBdEiIOPqRsSuvx]*c/.test(v)) return null;
+  }
+  return null;
+}
+
+// git arguments -> flags (short clusters expanded), operands before `--`, paths after it.
+// `valued` lists the options whose value is the next word.
+function parseArgs(args, valued = []) {
+  const flags = new Map();
+  const operands = [];
+  let paths = [];
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === "--") {
+      paths = args.slice(k + 1);
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      if (eq >= 0) flags.set(a.slice(0, eq), a.slice(eq + 1));
+      else flags.set(a, valued.includes(a) ? (args[++k] ?? "") : true);
+    } else if (a.length > 1 && a.startsWith("-")) {
+      for (let j = 1; j < a.length; j++) {
+        const f = `-${a[j]}`;
+        if (valued.includes(f)) {
+          flags.set(f, a.slice(j + 1) || (args[++k] ?? ""));
+          break;
+        }
+        flags.set(f, true);
+      }
+    } else operands.push(a);
+  }
+  const has = (...names) => names.some((f) => flags.has(f));
+  return { flags, has, operands, paths };
+}
+
+// content/* or project/*, local or remote-tracking, alone or inside a refspec or range.
+const MANAGED = /^(?:refs\/heads\/|heads\/|(?:refs\/)?remotes\/[^/]+\/|origin\/)?(?:content|project)\/./;
+const namesManaged = (arg) => arg.split(/\.\.\.?|:/).some((part) => MANAGED.test(part.replace(/^[+^]+/, "")));
+
+function switchesToManaged({ subject, args }) {
+  let valued = ["-b", "-B", "--orphan", "--conflict", "--pathspec-from-file"];
+  let rest = args;
+  if (subject === "switch") valued = ["-c", "-C", "--create", "--force-create", "--orphan", "--conflict"];
+  if (subject === "worktree") {
+    if (args[0] !== "add") return false;
+    valued = ["-b", "-B", "--reason"];
+    rest = args.slice(1);
+  }
+  const p = parseArgs(rest, valued);
+  const created = ["-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"].map((f) => p.flags.get(f));
+  let targets = p.operands;
+  if (subject === "worktree") targets = [...p.operands, ...p.paths].slice(1); // the first is the directory
+  if (subject === "checkout") {
+    // With paths (or hunks) it restores files and stays on the current branch.
+    if (p.paths.length || p.has("-p", "--patch", "--pathspec-from-file")) return false;
+    if (p.operands.length > 1 && !created.some(Boolean)) return false;
+  }
+  return [...created, ...targets].some((t) => typeof t === "string" && namesManaged(t));
+}
+
+const RAW_WRITE_VALUED = {
+  merge: ["-m", "--message", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option"],
+  rebase: ["-x", "--exec", "-s", "--strategy", "-X", "--strategy-option"],
+  "update-ref": ["-m"],
+  push: ["-o", "--push-option", "--repo", "--receive-pack", "--exec"],
+};
+
+function rawWritesManaged({ subject, args }) {
+  const p = parseArgs(args, RAW_WRITE_VALUED[subject]);
+  if (subject === "branch" && !p.has("-f", "-d", "-D", "-m", "-M", "--force", "--delete", "--move")) return false;
+  const onto = p.flags.get("--onto");
+  return [...p.operands, ...(typeof onto === "string" ? [onto] : [])].some(namesManaged);
+}
+
+const WHOLE_TREE = new Set([".", "./", ".\\", ":/"]);
+
+function discardsWorktree({ subject, args }) {
+  if (subject === "reset") return parseArgs(args).has("--hard");
+  if (subject === "clean") {
+    const p = parseArgs(args, ["-e", "--exclude"]);
+    return p.has("-f", "--force") && !p.has("-n", "--dry-run");
+  }
+  const p = parseArgs(args, subject === "restore" ? ["-s", "--source", "--conflict"] : ["-b", "-B", "--orphan", "--conflict"]);
+  const paths = [...p.operands, ...p.paths];
+  if (subject === "restore" && paths.length === 0) return true;
+  return paths.some((a) => WHOLE_TREE.has(a));
+}
+
+function forcesPush({ args }) {
+  const p = parseArgs(args, RAW_WRITE_VALUED.push);
+  if ([...p.flags.keys()].some((f) => f === "-f" || f === "--mirror" || f.startsWith("--force"))) return true;
+  const refs = [...p.operands, ...p.paths];
+  const isMain = (r) => r === "main" || r === "refs/heads/main";
+  if (refs.some((r) => r.startsWith("+"))) return true;
+  if (p.has("-d", "--delete")) return refs.some(isMain);
+  return refs.some((r) => r.startsWith(":") && isMain(r.slice(1)));
+}
+
+// ---- the interpreter card ---------------------------------------------------
+
+// Resolve symlinked directories but not the file itself (a venv python is a symlink).
+function realDir(file) {
+  const real = (dir) => {
+    try {
+      return fs.realpathSync(dir);
+    } catch {
+      const up = path.dirname(dir);
+      return up === dir ? dir : path.join(real(up), path.basename(dir));
+    }
+  };
+  return path.join(real(path.dirname(file)), path.basename(file));
+}
+
+const VARIABLE = /[$%`*?]/;
+
+// An executor with variables, or one that is a command line ("py -3.11"), can neither be
+// compared nor quoted into a suggestion: the card is then skipped (it prefers to miss).
+const usable = ({ executor: { python }, workspace }) =>
+  !VARIABLE.test(python) && (!/\s/.test(python) || fs.existsSync(path.resolve(workspace, python)));
+
+// True when the segment's program is the configured executor, or cannot be compared with it.
+function runsExecutor(word, { executor: { python }, workspace, cwd }) {
+  const typed = [word.value, word.raw.replace(/^(["'])(.*)\1$/, "$2")]; // raw keeps unquoted backslashes
+  if (typed.some((s) => VARIABLE.test(s))) return true;
+  const bare = !/[\\/]/.test(python);
+  const key = (s, base) => {
+    let p = s.replace(/\\/g, "/").replace(/\.exe$/i, "");
+    if (bare) return fold(p.split("/").pop());
+    if (p.startsWith("~/")) p = os.homedir() + p.slice(1);
+    return fold(realDir(path.resolve(base, p)));
+  };
+  const want = key(python, workspace);
+  return typed.some((s) => [workspace, cwd].some((base) => key(s, base) === want));
+}
+
+const quoteSh = (s) => (/^[\w./~:=@+-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+const quotePs = (s) => `'${s.replaceAll("'", "''")}'`;
+
+// The command line to run instead, built from [executor], ready to copy.
+function correctCommand(module, rest, { executor, workspace, cwd, ps }) {
+  const quote = ps ? quotePs : quoteSh;
+  const env = Object.entries(executor.env).filter(([k, v]) => /^[A-Za-z_]\w*$/.test(k) && typeof v === "string");
+  const run = [quote(executor.python), "-m", module, ...rest.map((w) => w.raw)].join(" ");
+  const moved = fold(realDir(path.join(cwd, "x"))) !== fold(realDir(path.join(workspace, "x")));
+  if (ps) {
+    return `${moved ? `Set-Location ${quote(workspace)}; ` : ""}${env.map(([k, v]) => `$env:${k}=${quote(v)}; `).join("")}& ${run}`;
+  }
+  return `${moved ? `cd ${quote(workspace)} && ` : ""}${env.map(([k, v]) => `${k}=${quote(v)} `).join("")}${run}`;
+}
+
+function bareInterpreter(call, run, ctx) {
+  if (!ctx.executor || !usable(ctx) || (run.name !== "uv" && runsExecutor(run.word, ctx))) return false;
+  return correctCommand(call.subject, call.rest, ctx);
+}
+
+// Conditions beyond a card's `program` and `pattern`, keyed by card id. A check returns false
+// (no hit), true, or a string appended to the card's message.
+const CHECKS = {
+  G1: switchesToManaged,
+  G2: rawWritesManaged,
+  G3: discardsWorktree,
+  G4: ({ args }) => !["list", "show"].includes(args[0]),
+  G5: bareInterpreter,
+  G6: forcesPush,
+};
+
+// ---- judging ----------------------------------------------------------------
+
+// Throws when the card file is unreadable or not a list (the hook then passes everything); a
+// single malformed card is dropped.
+function loadCards() {
+  const cards = JSON.parse(fs.readFileSync(new URL("./guard-cards.json", import.meta.url), "utf8"));
+  if (!Array.isArray(cards)) throw new TypeError("guard-cards.json is not a list");
+  return cards.flatMap((card) => {
+    try {
+      const text = [card.id, card.invariant, card.message, card.pattern];
+      if (!text.every((s) => typeof s === "string" && s) || !["deny", "annotate"].includes(card.strength)) return [];
+      if (card.tool === "write") return [{ ...card, re: new RegExp(card.pattern, CASELESS ? "i" : "") }];
+      if (card.tool !== "shell" || typeof card.program !== "string") return [];
+      return [{ ...card, re: new RegExp(card.pattern), programRe: new RegExp(`^(?:${card.program})$`) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function judgeShell(command, cards, ctx, hit) {
+  let segments;
+  let parsed = true;
+  try {
+    segments = splitCommand(command, ctx.ps);
+  } catch {
+    segments = roughSegments(command);
+    parsed = false;
+  }
+  for (const words of segments) {
+    const run = programOf(words, ctx.ps);
+    if (!run) continue;
+    let call = null;
+    if (run.name === "git") call = gitCall(run.args);
+    else if (parsed) call = engineCall(run);
+    if (!call) continue;
+    for (const card of cards) {
+      if (card.tool !== "shell" || !card.programRe.test(run.name) || !card.re.test(call.subject)) continue;
+      const result = CHECKS[card.id] ? CHECKS[card.id](call, run, ctx) : true;
+      if (result) hit(card, typeof result === "string" ? `\n${result}` : "");
+    }
+  }
+}
+
+function judgeWrite(file, cards, ctx, hit) {
+  const target = realDir(path.resolve(ctx.cwd, file));
+  const root = path.dirname(realDir(path.join(ctx.workspace, "x")));
+  const relative = path.relative(fold(root), fold(target)).split(path.sep).join("/");
+  for (const card of cards) {
+    if (card.tool === "write" && card.re.test(relative)) hit(card, "");
+  }
+}
+
+// -> the hookSpecificOutput fields to send, or null.
+function judge(input, ctx) {
+  const tool = input.tool_name;
+  const args = input.tool_input ?? {};
+  const cards = loadCards().filter((card) => !ctx.disabled.has(card.id));
+  const hits = new Map();
+  const hit = (card, detail) => hits.has(card) || hits.set(card, `[exo guard ${card.id} · ${card.invariant}] ${card.message}${detail}`);
+  if ((tool === "Bash" || tool === "PowerShell") && typeof args.command === "string") {
+    judgeShell(args.command, cards, { ...ctx, ps: tool === "PowerShell" }, hit);
+  } else if (["Write", "Edit", "MultiEdit"].includes(tool) && typeof args.file_path === "string") {
+    judgeWrite(args.file_path, cards, ctx, hit);
+  }
+  const of = (strength) => [...hits].filter(([card]) => card.strength === strength).map(([, text]) => text);
+  const denied = of("deny");
+  if (denied.length) {
+    return {
+      permissionDecision: "deny",
+      permissionDecisionReason: `${denied.join("\n")}\n不要改寫指令或換工具繞過；確實需要時交給使用者自己做。`,
+    };
+  }
+  // No permissionDecision here: "allow" would skip the user's own permission prompt.
+  return hits.size ? { additionalContext: of("annotate").join("\n") } : null;
+}
+
+function main() {
+  const input = JSON.parse(fs.readFileSync(0, "utf8").replace(/^﻿/, ""));
+  const start = process.env.CLAUDE_PROJECT_DIR || input.cwd;
+  if (!start) return;
+  const found = findInstanceToml(start);
+  if (!found) return;
+  const config = loadConfig(found.file);
+  if (!config.enabled) return;
+  const output = judge(input, { ...config, workspace: found.workspace, cwd: input.cwd || found.workspace });
+  if (output) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...output } }) + "\n");
+}
+
+try {
+  main();
+} catch {
+  // fail open: exit 0, no output
+}
