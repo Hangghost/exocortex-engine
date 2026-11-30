@@ -1,0 +1,17 @@
+{
+  "name": "exo-methods",
+  "version": "0.1.0",
+  "description": "Standalone methods for Claude Code: OGSM plan review and an LLM evaluation framework. No Exocortex workspace needed.",
+  "author": {
+    "name": "Hangghost"
+  },
+  "repository": "https://github.com/Hangghost/exocortex-engine",
+  "license": "Apache-2.0",
+  "userConfig": {
+    "python": {
+      "type": "file",
+      "title": "Python interpreter",
+      "description": "Full path to the Python interpreter that runs this plugin's scripts, for example the python of a virtual environment (python.exe on Windows). Skills that run scripts need it."
+    }
+  }
+}

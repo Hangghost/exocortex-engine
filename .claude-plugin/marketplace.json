@@ -4,13 +4,31 @@
     "name": "Hangghost"
   },
   "metadata": {
-    "description": "Claude Code commands for Exocortex workspaces"
+    "description": "Claude Code commands for Exocortex workspaces, plus standalone tool plugins (documents, git chores, methods) that need no workspace"
   },
   "plugins": [
     {
       "name": "exo",
       "source": "./plugins/exo",
       "description": "Exocortex workspace commands: /exo:project (new, load, update, board, land), /exo:content (status, commit, land), /exo:roadmap (project structure: synthesize, revise, diff), /exo:todo (inbox/todos.md: add, list, set, done), /exo:next (one project's open items in waves), /exo:onboard (morning digest), /exo:eod (end of day), /exo:discuss (discussion partner), /exo:decision-ui (offline batch decisions) and /exo:doc-formatter (format content into workspace documents); a SessionStart hook warns when the workspace's persona plugin is missing.",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "exo-docs",
+      "source": "./plugins/exo-docs",
+      "description": "Standalone document tools for Claude Code: meeting minutes and PDF conversion. No Exocortex workspace needed.",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "exo-git",
+      "source": "./plugins/exo-git",
+      "description": "Standalone git chores for Claude Code: clean up merged branches and draft merge request text. No Exocortex workspace needed.",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "exo-methods",
+      "source": "./plugins/exo-methods",
+      "description": "Standalone methods for Claude Code: OGSM plan review and an LLM evaluation framework. No Exocortex workspace needed.",
       "license": "Apache-2.0"
     }
   ]
