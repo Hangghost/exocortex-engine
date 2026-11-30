@@ -85,10 +85,11 @@ class SurveyTests(DayCase):
         self.assertFalse(alpha["progress"]["has_progress"])
         self.assertEqual(alpha["progress"]["today_worklog_on"], [])
         self.assertEqual((alpha["milestone"]["ahead"], alpha["milestone"]["recommend"]), (0, False))
-        self.assertEqual((s["findings"], s["audit"]), ([], {"rules": 0}))
+        self.assertEqual((s["findings"], s["audit"]), ([], {
+            "rules": 7, "engine_rules": 7, "workspace_rules": 0, "workspace": {"state": "absent", "error": None}}))
         text = self.day("survey")
         self.assertEqual(text.first, "result: ok")
-        self.assertIn("audit: no rules registered", text.stdout)
+        self.assertIn("audit: 7 rule(s) registered", text.stdout)
 
     def test_survey_writes_nothing(self):
         self.write("contexts/notes/a.md", "---\nl0: a\n---\n")
@@ -110,19 +111,19 @@ class SurveyTests(DayCase):
         self.assertEqual((by[DAY]["past"], by[DAY]["landed"]), (False, False))
         self.assertEqual((by["2026-03-08"]["location"], by["2026-03-08"]["landed"]), ("local", True))
         self.assertEqual(s["worktree"]["waiting"], 2)  # committed files stay in the working tree
-        self.assertEqual(s["findings"], [])
+        self.assertEqual([f for f in s["findings"] if f["rule"] == "content-branch-remote-only"], [])
         # the local branch goes away, the remote one stays
         self.git("branch", "-D", f"content/{YESTERDAY}")
         s = self.survey()
         by = {b["date"]: b for b in s["content_branches"]}
         self.assertEqual((by[YESTERDAY]["location"], by[YESTERDAY]["tips_match"]), ("remote", None))
-        self.assertEqual(s["findings"], [{
+        self.assertEqual([f for f in s["findings"] if f["rule"] == "content-branch-remote-only"], [{
             "rule": "content-branch-remote-only", "severity": "warn",
             "subject": {"kind": "branch", "id": f"content/{YESTERDAY}"},
             "message": f"content/{YESTERDAY} exists on origin only; land content needs the local branch",
             "suggest": {"command": f"git branch content/{YESTERDAY} origin/content/{YESTERDAY}", "mutates": True},
         }])
-        self.assertEqual(s["audit"], {"rules": 0})  # built-in finding, not a registered rule
+        self.assertEqual(s["audit"]["rules"], 7)  # built-in finding, not a registered rule
 
     def test_main_relation_and_fetch(self):
         self.push_from_other()
@@ -385,7 +386,7 @@ class SurveyTests(DayCase):
         reg.register("broken-rule", lambda ctx: 1 / 0)
         ctx = Ctx(git=Git(self.ws), main="refs/heads/main", today=DAY, now="18:00", push=False)
         data = day.survey_data(ctx, registry=reg)
-        self.assertEqual(data["audit"], {"rules": 2})
+        self.assertEqual(data["audit"]["rules"], 2)
         self.assertEqual([(f["rule"], f["severity"]) for f in data["findings"]],
                          [("always-one", "info"), ("broken-rule", "error")])
 

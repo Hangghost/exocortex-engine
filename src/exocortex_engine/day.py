@@ -3,10 +3,11 @@
 Sub-commands:
 
 - ``version``
-- ``survey [--fetch]``: one read-only snapshot of the workspace (``main`` against the
-  remote, the working tree, ``content/*`` branches, projects, findings). ``--fetch``
-  only updates remote-tracking refs; a failed fetch is reported and the last snapshot
-  is used.
+- ``survey [--fetch] [--no-workspace-audit]``: one read-only snapshot of the workspace
+  (``main`` against the remote, the working tree, ``content/*`` branches, projects,
+  findings). ``--fetch`` only updates remote-tracking refs; a failed fetch is reported
+  and the last snapshot is used. The findings include the audit rules, the workspace's
+  own (``.exocortex/audit/``) unless ``--no-workspace-audit``.
 - ``sync``: guarded fast-forward of the local ``main`` to its remote-tracking ref. The
   working tree must be clean, on ``main``, and ``main`` must fast-forward; otherwise it
   reports ``result: skipped`` with every reason and writes nothing.
@@ -26,7 +27,7 @@ import sys
 from datetime import date
 from typing import Any, Optional, Sequence
 
-from . import audit, index_md, project_md, roadmap, worklog
+from . import audit, audit_rules, index_md, project_md, roadmap, worklog  # noqa: F401  (audit_rules registers)
 from .audit import Finding, Subject, Suggest
 from .content import make_plan, plan_data, toplevel
 from .generated_files import is_contexts_index_path
@@ -317,7 +318,8 @@ def _milestone(ctx: Ctx, name: str) -> dict[str, Any]:
     }
 
 
-def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry] = None) -> dict[str, Any]:
+def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry] = None,
+                workspace_audit: bool = True) -> dict[str, Any]:
     registry = registry if registry is not None else audit.REGISTRY
     fetched = _fetch(ctx, fetch)
     main_tip = ctx.git.rev(ctx.main)
@@ -332,7 +334,9 @@ def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry
          "milestone": _milestone(ctx, name)}
         for name, status in _project_names(ctx, main_tip)
     ]
-    findings.extend(registry.run_all(ctx))
+    snapshot = {"main": main, "worktree": tree, "content_branches": branches, "projects": projects}
+    rule_findings, audit_info = audit.survey_audit(ctx, toplevel(ctx).git.repo, snapshot, registry, workspace_audit)
+    findings.extend(rule_findings)
     return {
         "today": ctx.today,
         "fetch": fetched,
@@ -341,12 +345,12 @@ def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry
         "content_branches": branches,
         "projects": projects,
         "findings": [f.to_dict() for f in findings],
-        "audit": {"rules": len(registry)},
+        "audit": audit_info,
     }
 
 
 def cmd_survey(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
-    data = survey_data(ctx, fetch=a.fetch)
+    data = survey_data(ctx, fetch=a.fetch, workspace_audit=not a.no_workspace_audit)
     out.data.update(data)
     f, m, w = data["fetch"], data["main"], data["worktree"]
     if f["requested"] and not f["ok"]:
@@ -373,8 +377,9 @@ def cmd_survey(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
         if ms["recommend"]:
             line += "; milestone recommended: " + "; ".join(ms["reasons"])
         out.say(line)
-    rules = data["audit"]["rules"]
-    out.say(f"audit: {rules} rule(s) registered" if rules else "audit: no rules registered")
+    rules, ws = data["audit"]["rules"], data["audit"]["workspace"]["state"]
+    note = "" if ws == "absent" else f" (workspace audit: {ws})"
+    out.say((f"audit: {rules} rule(s) registered" if rules else "audit: no rules registered") + note)
     for fd in data["findings"]:
         out.say(f"- [{fd['severity']}] {fd['rule']} {fd['subject']['kind']}:{fd['subject']['id']}: {fd['message']}")
 
@@ -475,6 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("version", parents=[common], help="engine and contract version")
     s = sub.add_parser("survey", parents=[common], help="read-only snapshot of the workspace")
     s.add_argument("--fetch", action="store_true", help="fetch first (moves remote-tracking refs only)")
+    s.add_argument("--no-workspace-audit", action="store_true", help="skip the rules in .exocortex/audit/ (debugging)")
     sub.add_parser("sync", parents=[common], help="guarded fast-forward of main to its remote-tracking ref")
     sub.add_parser("push", parents=[common], help="push main, project/* and content/* that are ahead; never force")
     return p
