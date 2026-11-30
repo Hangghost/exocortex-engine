@@ -17,7 +17,7 @@ single-user, single-machine workspace. Same package as [`/exo:project`](exo-proj
 
 ```
 <python> -m exocortex_engine.day version
-<python> -m exocortex_engine.day survey [--fetch]
+<python> -m exocortex_engine.day survey [--fetch] [--no-workspace-audit]
 <python> -m exocortex_engine.day sync
 <python> -m exocortex_engine.day push
 ```
@@ -54,7 +54,7 @@ JSON keys (`--json`; also `result`, `command`, `messages`):
 | `projects[].progress` | `{branch, last_project_md_commit, commits_since_project_md, update_day, commits_since_update, uncommitted, today_worklog, today_worklog_on[], has_progress}` (below) |
 | `projects[].milestone` | `{ahead, last_landed, last_landed_commit, days_since_landed, substantive, substantive_paths[], recommend, triggers[], reasons[]}` (below) |
 | `findings[]` | health-check findings (below) |
-| `audit` | `{rules: <number of registered rules>}` |
+| `audit` | `{rules, engine_rules, workspace_rules, workspace: {state, error}}` (see [Findings](#findings)) |
 
 ### Progress
 

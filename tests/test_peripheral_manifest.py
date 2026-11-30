@@ -99,16 +99,18 @@ class PeripheralManifests(unittest.TestCase):
 
 class PeripheralSkills(unittest.TestCase):
     def test_skill_directories_follow_the_rules(self):
+        # A plugin without a skill is neither built nor listed in the marketplace.
+        for name in PERIPHERAL:
+            with self.subTest(plugin=name):
+                self.assertTrue(skill_dirs(ROOT, name), f"{name} has no skill")
         skills = [skill for name in PERIPHERAL for skill in skill_dirs(ROOT, name)]
-        if not skills:
-            self.skipTest("尚無 skill：周邊 plugin 底下還沒有任何 skill 目錄可檢查")
         for skill in skills:
             with self.subTest(skill=skill.relative_to(ROOT).as_posix()):
                 self.assertEqual(skill_problems(skill), [])
 
 
 class ChecksCatchViolations(unittest.TestCase):
-    """The checks run against synthetic trees, so they are exercised while no skill exists."""
+    """The checks run against synthetic trees, so each rule is shown to fire."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

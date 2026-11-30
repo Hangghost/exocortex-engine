@@ -5,6 +5,8 @@ description: >
   不切分支）。只評估、不實作。Use when: /exo:eval，或對話出現「要不要寫成腳本」「可以自動化嗎」
   「建 skill 嗎」「要做成 command 嗎」「要不要加進系統」「這樣做有副作用嗎」「這個操作值得嗎」
   「這樣划算嗎」這類訊號（先建議，使用者同意才跑）。開放式的設計討論用 /exo:discuss。
+  模型選型（要用哪個模型、怎麼評估模型）不歸本指令；有裝 exo-methods plugin 的話，
+  用它的 llm-eval-framework skill（選配）。
 argument-hint: "[<要評估的操作>]"
 ---
 

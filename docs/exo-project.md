@@ -179,9 +179,10 @@ The workspace may pin the contract in `.exocortex/instance.toml` with a top-leve
    `/exo:todo` ([exo-todo.md](exo-todo.md)), `/exo:next` ([exo-next.md](exo-next.md)),
    `/exo:onboard` and `/exo:eod` ([exo-onboard-eod.md](exo-onboard-eod.md), with
    [exo-day.md](exo-day.md)), `/exo:report weekly` ([exo-report-weekly.md](exo-report-weekly.md)),
-   `/exo:discuss`, `/exo:decision-ui` and `/exo:doc-formatter`.
-   The plugin also registers a SessionStart hook that checks the persona plugin
-   ([exo-persona.md](exo-persona.md)); it runs on `node`. To update later:
+   `/exo:discuss`, `/exo:eval` ([exo-eval.md](exo-eval.md)), `/exo:decision-ui` and
+   `/exo:doc-formatter`. The plugin also registers a SessionStart hook that checks the persona
+   plugin ([exo-persona.md](exo-persona.md)) and a PreToolUse hook that guards the workspace
+   invariants ([exo-guard.md](exo-guard.md)); both run on `node`. To update later:
    `claude plugin marketplace update exocortex-engine` then
    `claude plugin update exo@exocortex-engine`.
 

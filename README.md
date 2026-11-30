@@ -89,13 +89,17 @@ name under `contexts/<folder>/`; after you confirm the preview it commits throug
 `/exo:content`:
 [plugins/exo/skills/doc-formatter/SKILL.md](plugins/exo/skills/doc-formatter/SKILL.md).
 
-## Persona check
+## Hooks
 
-The plugin's SessionStart hook warns when the workspace declares a persona plugin in
-`.exocortex/instance.toml` that this Claude Code configuration does not have installed, has
-disabled, or cannot be checked: [docs/exo-persona.md](docs/exo-persona.md). The plugin-side hook runs on `node`; the
-Python package still uses only the standard library.
-- A PreToolUse hook also stops Claude's tool calls that would break a workspace invariant: [docs/exo-guard.md](docs/exo-guard.md).
+- **Persona check** (SessionStart): warns when the workspace declares a persona plugin in
+  `.exocortex/instance.toml` that this Claude Code configuration does not have installed, has
+  disabled, or cannot be checked: [docs/exo-persona.md](docs/exo-persona.md).
+- **Guard** (PreToolUse): stops Claude's shell commands and file writes that would break a
+  workspace invariant, such as switching to a managed branch, writing its ref by hand,
+  discarding uncommitted work or force pushing:
+  [docs/exo-guard.md](docs/exo-guard.md).
+
+Both hooks run on `node`; the Python package still uses only the standard library.
 
 ## Install
 
@@ -110,8 +114,6 @@ Setting up a workspace (Python dependency, executor, versions): [docs/exo-projec
 
 Three more plugins in the same marketplace hold standalone tools. They need no Exocortex
 workspace and not the `exo` plugin, each is installed on its own, and each has its own version.
-Their skills are still being added (建置中): until a skill is listed as available, installing
-its plugin does not give you that skill.
 
 ```sh
 claude plugin marketplace add Hangghost/exocortex-engine
@@ -125,15 +127,17 @@ claude plugin install exo-methods@exocortex-engine --config python=<full path to
 
 Native Windows is the baseline; none of the skills below has been verified on it yet.
 
-| Plugin | Skill | Needs (planned) | Status |
+| Plugin | Skill | Needs | Status |
 |---|---|---|---|
-| [`exo-docs`](plugins/exo-docs/README.md) | `meeting-minutes` | none for HTML; a browser automation package for PDF | 建置中 |
-| `exo-docs` | `pdf-to-editable` | Python packages, including PyMuPDF (AGPL-3.0 or commercial) | 建置中 |
-| `exo-docs` | `pdf-simp-to-trad` | Python packages, including PyMuPDF; network for fonts on first use | 建置中 |
-| [`exo-git`](plugins/exo-git/README.md) | `git-merge-cleanup` | `git` | 建置中 |
-| `exo-git` | `mr-draft` | `git`, Python | 建置中 |
-| [`exo-methods`](plugins/exo-methods/README.md) | `ogsm-coach` | Python | 建置中 |
-| `exo-methods` | `llm-eval-framework` | none | 建置中 |
+| [`exo-docs`](plugins/exo-docs/README.md) | `meeting-minutes` | nothing for HTML; Python with `playwright` and Chromium for PDF | available |
+| `exo-docs` | `pdf-to-editable` | Python with `pdf2docx`, which pulls in PyMuPDF (AGPL-3.0 or commercial) | available |
+| `exo-docs` | `pdf-simp-to-trad` | Python packages, including PyMuPDF; network for fonts on the first conversion | available |
+| [`exo-git`](plugins/exo-git/README.md) | `git-merge-cleanup` | `git` (2.38+ for squash and rebase merges), Python; `gh` or `glab` optional | available |
+| `exo-git` | `mr-draft` | `git`, Python | available |
+| [`exo-methods`](plugins/exo-methods/README.md) | `ogsm-coach` | Python, for the structure check | available |
+| `exo-methods` | `llm-eval-framework` | none | available |
+
+The third-party packages and their licences are listed in each plugin's README.
 
 The `impeccable` frontend design skill is not redistributed here; install it from its
 upstream, [pbakaus/impeccable](https://github.com/pbakaus/impeccable).
