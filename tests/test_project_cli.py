@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import unittest
 
 from _workspace import INDEX7, WorkspaceCase
@@ -102,6 +104,69 @@ class UpdateTests(WorkspaceCase):
         self.assertIn("## 16:05", wl2)
         self.assertIn("l0: 整天的總結", wl2)
         self.assertEqual(self.rev("content/2026-03-10", self.remote), self.rev("content/2026-03-10"))
+
+    def apply(self, md: str | None = None, now: str = "09:30") -> dict:
+        code, out = self.cli_json("update", "alpha", "apply", "--project-md",
+                                  self.tmpfile("p.md", md or alpha_md()),
+                                  "--worklog-section", self.tmpfile("s.md", SECTION), now=now)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def message(self, rev: str) -> str:
+        return self.git("log", "-1", "--format=%B", rev).rstrip("\n")
+
+    def test_apply_records_the_uncommitted_project_files(self):
+        self.write("projects/alpha/report.md", "uncommitted\n")
+        self.write("projects/alpha/a b/筆記.md", "also uncommitted\n")
+        self.write("projects/alpha/PROJECT.md", "a stale local edit\n")  # the update writes it itself
+        self.write("projects/delta/other.md", "another project\n")
+        self.write("contexts/notes/n.md", "content, not project\n")
+        before = self.status()
+        out = self.apply()
+        report = self.git("hash-object", "projects/alpha/report.md").strip()
+        note = self.git("hash-object", "projects/alpha/a b/筆記.md").strip()
+        self.assertEqual(self.message(out["project_commit"]), (
+            "project(alpha): update 2026-03-10\n\n"
+            f'Exo-Pending: {note} "projects/alpha/a b/筆記.md"\n'
+            f'Exo-Pending: {report} "projects/alpha/report.md"'
+        ))
+        self.assertEqual(self.status(), before)  # read only: nothing staged, nothing changed
+
+    def test_apply_records_a_deletion_and_not_what_the_branch_already_holds(self):
+        self.write("projects/alpha/old.md", "old\n")
+        self.write("projects/alpha/same.md", "same\n")
+        self.git("add", "projects/alpha")
+        self.git("commit", "-q", "-m", "seed")
+        self.git("branch", "-f", "project/alpha", "main")
+        self.write("projects/alpha/kept.md", "committed to the branch, still dirty in the checkout\n")
+        p = self.mod_content("projects/alpha/kept.md")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        (self.ws / "projects/alpha/old.md").unlink()
+        out = self.apply()
+        self.assertEqual(self.message(out["project_commit"]).split("\n\n")[1],
+                         'Exo-Pending: - "projects/alpha/old.md"')
+
+    def mod_content(self, *paths: str):
+        return subprocess.run([sys.executable, "-m", "exocortex_engine.content", "commit", "--only", *paths],
+                              cwd=self.ws, env=self.env, capture_output=True, text=True, encoding="utf-8")
+
+    def test_repeated_apply_commits_only_when_there_is_something_new_to_record(self):
+        first = self.apply()["project_commit"]
+        self.assertEqual(self.message(first), "project(alpha): update 2026-03-10")
+        self.assertIsNone(self.apply(now="10:00")["project_commit"])  # same text, same branch, same files
+        self.assertEqual(self.rev("project/alpha"), first)
+        # a new uncommitted file: recorded in a commit that changes no file
+        self.write("projects/alpha/report.md", "new\n")
+        second = self.apply(now="11:00")["project_commit"]
+        self.assertEqual(self.rev(f"{second}^"), first)
+        self.assertEqual(self.rev(f"{second}^{{tree}}"), self.rev(f"{first}^{{tree}}"))
+        self.assertIn('"projects/alpha/report.md"', self.message(second))
+        # a commit on the branch since the last update: the update moves past it
+        self.assertEqual(self.mod_content("projects/alpha/report.md").returncode, 0)
+        work = self.rev("project/alpha")
+        third = self.apply(now="12:00")["project_commit"]
+        self.assertEqual(self.rev(f"{third}^"), work)
+        self.assertEqual(self.rev("project/alpha", self.remote), third)
 
     def test_apply_is_all_or_nothing(self):
         before, remote_before = self.refs(), self.refs(self.remote)
