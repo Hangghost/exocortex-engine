@@ -5,7 +5,7 @@ argument-hint: "weekly [--week YYYY-Www] [--project <name>]..."
 
 # /exo:report
 
-需要的引擎版本：`0.5.0`
+需要的引擎版本：`0.6.0`
 
 引數：`$ARGUMENTS`
 
