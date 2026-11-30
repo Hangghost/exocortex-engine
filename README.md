@@ -88,6 +88,7 @@ The plugin's SessionStart hook warns when the workspace declares a persona plugi
 `.exocortex/instance.toml` that this Claude Code configuration does not have installed, has
 disabled, or cannot be checked: [docs/exo-persona.md](docs/exo-persona.md). The plugin-side hook runs on `node`; the
 Python package still uses only the standard library.
+- A PreToolUse hook also stops Claude's tool calls that would break a workspace invariant: [docs/exo-guard.md](docs/exo-guard.md).
 
 ## Install
 

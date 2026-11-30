@@ -1,0 +1,213 @@
+[
+  {
+    "id": "G1",
+    "name": "managed-branch-checkout",
+    "invariant": "I1",
+    "tool": "shell",
+    "program": "git",
+    "pattern": "^(checkout|switch|worktree)$",
+    "strength": "deny",
+    "message": "工作樹不切到 content/*、project/*，也不為它們建 worktree。讀內容用 `git show <ref>:<path>`；寫入用對應的 /exo:* 指令，它們不切分支。",
+    "positive": [
+      "git checkout project/alpha",
+      "git switch -c content/2026-03-10 origin/content/2026-03-10",
+      "git -C . checkout -b project/beta main",
+      "git checkout --track origin/project/alpha",
+      "git checkout -b tidy project/alpha",
+      "git switch --detach refs/remotes/origin/project/alpha",
+      "git worktree add ../alpha-tree project/alpha",
+      "git worktree add -b content/2026-03-10 ../day-tree"
+    ],
+    "negative": [
+      "git checkout main",
+      "git switch -c feature/tidy",
+      "git checkout project/alpha -- projects/alpha/PROJECT.md",
+      "git worktree add ../scratch main",
+      "git worktree list",
+      "git show project/alpha:projects/alpha/PROJECT.md",
+      "git log --oneline project/alpha"
+    ]
+  },
+  {
+    "id": "G2",
+    "name": "managed-ref-raw-write",
+    "invariant": "I1",
+    "tool": "shell",
+    "program": "git",
+    "pattern": "^(merge|rebase|reset|cherry-pick|update-ref|branch|push)$",
+    "strength": "deny",
+    "message": "content/*、project/* 只由引擎 CLI 寫入：用對應的 /exo:* 指令，推送用 /exo:eod。CLI 回 rejected 時把它的 `refused:` 原樣轉告使用者並停下。",
+    "positive": [
+      "git merge project/alpha",
+      "git rebase main content/2026-03-10",
+      "git reset project/alpha",
+      "git cherry-pick project/alpha~1",
+      "git update-ref refs/heads/project/alpha HEAD",
+      "git branch -D project/alpha",
+      "git branch -f content/2026-03-10 main",
+      "git branch -m project/alpha project/gamma",
+      "git push origin project/alpha",
+      "git push origin HEAD:content/2026-03-10"
+    ],
+    "negative": [
+      "git branch content/2026-03-10 origin/content/2026-03-10",
+      "git branch project/alpha origin/project/alpha",
+      "git merge --ff-only origin/main",
+      "git merge -m \"project/alpha: sync notes\" feature/tidy",
+      "git branch -d feature/tidy",
+      "git reset HEAD -- projects/alpha/PROJECT.md",
+      "git diff main...project/alpha",
+      "git log origin/content/2026-03-10",
+      "git fetch origin project/alpha"
+    ]
+  },
+  {
+    "id": "G3",
+    "name": "discard-worktree",
+    "invariant": "I4",
+    "tool": "shell",
+    "program": "git",
+    "pattern": "^(reset|clean|checkout|restore)$",
+    "strength": "deny",
+    "message": "工作樹裡未提交的內容只有使用者能丟（不 reset --hard、clean、整批 checkout／restore）。請說明要丟什麼與原因，由使用者自己在終端機執行。",
+    "positive": [
+      "git reset --hard",
+      "git reset --hard HEAD~1",
+      "git clean -fd",
+      "git clean --force -x",
+      "git checkout -- .",
+      "git checkout .",
+      "git checkout HEAD -- :/",
+      "git restore .",
+      "git restore --source=HEAD :/",
+      "git restore --staged"
+    ],
+    "negative": [
+      "git reset --soft HEAD~1",
+      "git reset HEAD projects/INDEX.md",
+      "git clean -n",
+      "git clean -nfd",
+      "git checkout -- contexts/work_logs/INDEX.md",
+      "git checkout main",
+      "git restore projects/alpha/PROJECT.md",
+      "git restore --help"
+    ]
+  },
+  {
+    "id": "G4",
+    "name": "stash-hides-content",
+    "invariant": "I4",
+    "tool": "shell",
+    "program": "git",
+    "pattern": "^stash$",
+    "strength": "annotate",
+    "message": "stash 裡的內容 `/exo:content status` 看不到；收尾前確認已還原到工作樹。使用者未提交的改動不要替他 stash。",
+    "positive": [
+      "git stash",
+      "git stash push -u -m wip",
+      "git stash pop",
+      "git stash -q"
+    ],
+    "negative": [
+      "git stash list",
+      "git stash show -p",
+      "git log --grep=stash",
+      "grep -n \"git stash\" notes.md"
+    ]
+  },
+  {
+    "id": "G5",
+    "name": "bare-interpreter",
+    "invariant": "I2",
+    "tool": "shell",
+    "program": "py|python[w0-9.]*|pypy[0-9.]*|uv",
+    "pattern": "^exocortex_engine(\\.|$)",
+    "strength": "deny",
+    "message": "引擎 CLI 要用 .exocortex/instance.toml 的 [executor] 執行，不用裸 python／py／uv run。改跑這一行：",
+    "positive": [
+      "python -m exocortex_engine.project board",
+      "py -3 -m exocortex_engine.day survey",
+      "PYTHONUTF8=1 python3 -m exocortex_engine.todo list",
+      "/usr/bin/python3 -I -m exocortex_engine.content status",
+      "uv run python -m exocortex_engine.content status",
+      "uv run --active -m exocortex_engine.day push"
+    ],
+    "negative": [
+      "./.venv/bin/python -m exocortex_engine.project board",
+      "PYTHONUTF8=1 .venv/bin/python -m exocortex_engine.day push",
+      "\"$PYDIR/python\" -m exocortex_engine.day push",
+      "python -m unittest discover -s tests",
+      "python tools/report.py -m exocortex_engine.day",
+      "python -c \"print('-m exocortex_engine.day')\"",
+      "uv run pytest",
+      "uv pip show exocortex-engine"
+    ]
+  },
+  {
+    "id": "G6",
+    "name": "force-push",
+    "invariant": "I5",
+    "tool": "shell",
+    "program": "git",
+    "pattern": "^push$",
+    "strength": "deny",
+    "message": "不 force push、不 --mirror、不刪除遠端 main。分支分歧時照實列為待手動處理，交給使用者。",
+    "positive": [
+      "git push --force origin main",
+      "git push -f",
+      "git push -uf origin feature/tidy",
+      "git push --force-with-lease",
+      "git push --mirror backup",
+      "git push origin +main",
+      "git push origin :main",
+      "git push origin --delete main",
+      "git push -d origin refs/heads/main"
+    ],
+    "negative": [
+      "git push",
+      "git push origin main",
+      "git push -u origin feature/tidy",
+      "git push --follow-tags origin main",
+      "git push origin --delete feature/tidy",
+      "git push origin main:backup/main",
+      "git log --grep=\"push --force\""
+    ]
+  },
+  {
+    "id": "G7a",
+    "name": "todos-hand-edit",
+    "invariant": "I6",
+    "tool": "write",
+    "pattern": "^inbox/todos\\.md$",
+    "strength": "deny",
+    "message": "inbox/todos.md 只經 todo CLI 寫入：用 /exo:todo add|set|done。",
+    "positive": [
+      "inbox/todos.md"
+    ],
+    "negative": [
+      "inbox/todos.md.bak",
+      "inbox/notes.md",
+      "projects/alpha/inbox/todos.md"
+    ]
+  },
+  {
+    "id": "G7b",
+    "name": "generated-index-edit",
+    "invariant": "I7",
+    "tool": "write",
+    "pattern": "^contexts/([^/]+)/(?:INDEX\\.md|INDEX_archive\\.md|INDEX_reviews\\.md)$",
+    "strength": "deny",
+    "message": "contexts/<資料夾>/INDEX*.md 是生成檔，/exo:content commit 會在分支上重算：不要手改，本機那份若已改過請使用者丟棄。",
+    "positive": [
+      "contexts/work_logs/INDEX.md",
+      "contexts/survey/INDEX_archive.md",
+      "contexts/thought_review/INDEX_reviews.md"
+    ],
+    "negative": [
+      "contexts/work_logs/2026-03-10-alpha.md",
+      "contexts/INDEX.md",
+      "contexts/work_logs/old/INDEX.md",
+      "projects/INDEX.md"
+    ]
+  }
+]
