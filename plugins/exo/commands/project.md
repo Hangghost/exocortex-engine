@@ -61,6 +61,7 @@ argument-hint: "new <name> | load <name> | update <name> | board | land content 
 3. 依答案改寫 PROJECT.md 全文：
    - 保留 frontmatter 的其他欄位；`status` 不變；`l0` 重寫為一行最新摘要（≤120 字）；`last_updated` 由 CLI 設為今天。
    - 依標題文字改 `## 現況`、`## 下一步`（第一條寫成可以立刻動手的項目），需要時改其他段落。
+   - `## 下一步` 裡做完的條目打 `[x]`、不要刪（`/exo:next` 與 `board` 略過打勾條目，`/exo:report weekly` 靠這個標記回報完成）。
    - **不得刪除任何 `## ` 段落**（CLI 會拒絕）；不認得的段落原樣保留；`<!-- 待填入 -->` 是空段落的佔位符。
 4. 寫 work_log 區段（只寫三個 `###` 子段，不寫 `## ` 標題、不寫 frontmatter）：
 
@@ -92,7 +93,7 @@ argument-hint: "new <name> | load <name> | update <name> | board | land content 
 ## board
 
 1. 跑 `EXO board`。
-2. 以表格呈現：專案、狀態、最後更新（距今天數）、下一步第一條。距今超過 14 天的 `active` 專案標出來。不要自行補 CLI 沒給的下一步。
+2. 以表格呈現：專案、狀態、最後更新（距今天數）、下一步第一條（CLI 已略過打勾 `[x]`、`✅` 與刪除線的條目）。距今超過 14 天的 `active` 專案標出來。不要自行補 CLI 沒給的下一步。
 
 ## land content `[<date>]`
 

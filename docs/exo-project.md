@@ -115,9 +115,11 @@ The first output line is machine-readable: `result: ok|noop|rejected|error|usage
   ([exo-todo.md](exo-todo.md)). An entry without a ticket is listed, never written. A todo
   failure never undoes or blocks the progress write.
 - `board` reads `main`'s INDEX and, for every project that is not `completed` or `archived`,
-  the `PROJECT.md` on its branch: status, days since `last_updated`, and the first actionable
-  line of `## 下一步` (skipping sub-headings, blockquotes, comments, placeholders, label lines
-  ending in a colon, bold-only lines and struck-out items).
+  the `PROJECT.md` on its branch: status, days since `last_updated`, and the first open item
+  of `## 下一步` as [`/exo:next`](exo-next.md#sources) reads the section (checked `[x]`, `✅`
+  and struck-out items are finished; a prose section is one item). When that item's first line
+  ends in a colon, its first open sub-item is shown instead. The command's `update` marks a
+  finished next step `[x]` rather than deleting it.
 
 ## Versioning
 
@@ -170,7 +172,8 @@ The workspace may pin the contract in `.exocortex/instance.toml` with a top-leve
    The commands are `/exo:project`, `/exo:content`, `/exo:roadmap` ([exo-roadmap.md](exo-roadmap.md)),
    `/exo:todo` ([exo-todo.md](exo-todo.md)), `/exo:next` ([exo-next.md](exo-next.md)),
    `/exo:onboard` and `/exo:eod` ([exo-onboard-eod.md](exo-onboard-eod.md), with
-   [exo-day.md](exo-day.md)), `/exo:discuss`, `/exo:decision-ui` and `/exo:doc-formatter`.
+   [exo-day.md](exo-day.md)), `/exo:report weekly` ([exo-report-weekly.md](exo-report-weekly.md)),
+   `/exo:discuss`, `/exo:decision-ui` and `/exo:doc-formatter`.
    The plugin also registers a SessionStart hook that checks the persona plugin
    ([exo-persona.md](exo-persona.md)); it runs on `node`. To update later:
    `claude plugin marketplace update exocortex-engine` then
