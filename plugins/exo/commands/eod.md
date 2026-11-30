@@ -60,7 +60,7 @@ argument-hint: "[--unattended] [--allow commit,land,push]"
 
 1. 重跑 `RUN day survey --json`；有進度的專案要 update，其餘列入報告的「已跳過（無進度）」。
 2. 對每個要 update 的專案跑 `RUN project update <name> gather`。
-3. **整輪一次問完**（一則訊息）：每個專案照 `/exo:project update` 的三題（進展補充、經驗與觀察、下一步，各附依 gather 與對話擬的建議答案），最後加一題「今天有什麼值得記下的教訓？（可留白）」並請使用者標明歸屬的專案（可不歸屬）。
+3. **整輪問完再寫入**：每個專案照 `/exo:project update` 第 2 步的三題（進展補充、經驗與觀察、下一步，各附依 gather 與對話擬的建議答案），**一個專案一次 `AskUserQuestion`**，題目、選項與退回文字的條件照該步；最後加一題「今天有什麼值得記下的教訓？（可留白）」並請使用者標明歸屬的專案（可不歸屬）——最後一個專案那次還有空位（單次最多 4 題）就併進去，否則另問一次。全部專案問完才進第 4 步。
 4. 每個專案照 `/exo:project update` 的第 3–7 步改寫 PROJECT.md、寫 work_log 區段、跑 `RUN project update <name> apply …`。被拒照該指令的規則修正後重跑；**一個專案失敗不中止其他專案**，失敗的列入「待手動處理」。
 5. 教訓（第 4 步，寫入走第 5 步）：
    - 留白：no-op。

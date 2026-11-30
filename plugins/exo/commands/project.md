@@ -54,10 +54,15 @@ argument-hint: "new <name> | load <name> | update <name> | board | land content 
 ## update `<name>`
 
 1. 跑 `EXO update <name> gather`。它會列出：上次改 PROJECT.md 之後的 commit、main 上這個專案的 work_log、當日 work_log 是否已存在，以及目前的 PROJECT.md 全文。
-2. 參考 gather 結果與本次對話，**一次問完三個問題**（每題附你根據脈絡擬的建議答案，使用者回「好」即採用）：
+2. 參考 gather 結果與本次對話，替下列三題各擬一個建議答案，然後以**一次** `AskUserQuestion`（三題放在同一次呼叫）詢問；**不要**先用文字列出建議、再請使用者回「好」：
    1. 進展補充：這次做了什麼、結果如何？
    2. 經驗與觀察：有什麼值得記下的教訓或發現？
    3. 下一步：接下來第一個動作是什麼？
+
+   - 三題的 `header` 依序為「進展」「經驗」「下一步」，`question` 為題目本身。
+   - 每題固定兩個選項：「照建議」（`description` 放一句摘要，建議答案全文放 `preview`）與「略過」（進展：只依 gather 的 commit 撰寫；經驗：留白；下一步：沿用現有的 `## 下一步`）。
+   - 使用者要改寫時選工具自動附上的「Other」直接輸入，該題以輸入內容為準。
+   - 只有 `AskUserQuestion` 不可用時（例如 headless 執行）才退回文字：一則訊息列出三題與建議答案，使用者回「好」即採用。
 3. 依答案改寫 PROJECT.md 全文：
    - 保留 frontmatter 的其他欄位；`status` 不變；`l0` 重寫為一行最新摘要（≤120 字）；`last_updated` 由 CLI 設為今天。
    - 依標題文字改 `## 現況`、`## 下一步`（第一條寫成可以立刻動手的項目），需要時改其他段落。
@@ -87,6 +92,8 @@ argument-hint: "new <name> | load <name> | update <name> | board | land content 
    - 拿本次的進展補充與對話，和各條目（含 `raw` 裡的子項）做語意比對，挑出疑似已完成者並附依據。
    - `needs-triage` 的條目比照 `/exo:todo triage <name>`：先做唯讀查證（讀相關檔案、`git log`），每條附結論與建議。
    - **一次問完**：疑似完成者請使用者勾選；`needs-triage` 的選「登記為 `ready`／`discuss-first`／`needs-analysis`＋查證備註」、「放棄＋理由」或「暫緩」。同一條只列一次；兩類都沒有就不問。
+     - 以**一次** `AskUserQuestion` 呈現：疑似完成者用 multi-select 題，每題最多 4 個條目（選項 `label` 為 `ticket`，`description` 為依據），超過 4 條就分成多題；每條 `needs-triage` 各一題，選項為「`ready`」「`discuss-first`」「`needs-analysis`」「放棄」，`description` 附查證結論；「暫緩」或改寫備註、理由由使用者選「Other」輸入。查證備註與放棄理由預設取你的查證結論。
+     - 題數超過 4（工具單次上限）或 `AskUserQuestion` 不可用時，退回文字：一則訊息列出全部條目，使用者逐條回覆。
    - 依答案逐條寫回：**只有使用者勾選完成的**才跑 `TODO done <ticket> --note "<依據>"`，**不得自動 `done`**；分診結果跑 `TODO set <ticket> --status <s> --note "<查證備註>"` 或 `TODO done <ticket> --dropped --note "<理由>"`（備註與理由單行、不得為空）。沒勾選完成、也沒給分診結果的條目不動。
    - `ticket` 為 `null` 的條目只列出、不寫。
 
