@@ -198,6 +198,54 @@ def instance_contract(git: Git) -> Optional[int]:
     return None
 
 
+# ---- the record of an update commit -------------------------------------------
+
+#: one trailer per file: ``Exo-Pending: <blob id, or - for a deletion> <path as a JSON string>``
+PENDING_TRAILER = "Exo-Pending: "
+
+
+def pending_files(ctx: Ctx, name: str, tip: str) -> dict[str, Optional[str]]:
+    """``{path: blob id, None for a deletion}``: what the checkout holds under
+    ``projects/<name>/`` that ``tip`` does not (``PROJECT.md`` apart). An update covers
+    this work although it is committed later; ``day survey`` reads the record. Read only."""
+    top = Path(ctx.git.run("rev-parse", "--show-toplevel").strip())
+    git = Git(top, remote=ctx.git.remote)
+    scope, own = f"projects/{name}/", project_md.project_path(name)
+    paths = sorted({p for p in git.dirty_paths(top)
+                    if p.startswith(scope) and p != own and "\n" not in p and "\r" not in p})
+    if not paths:  # no path would mean "every path" to entries()
+        return {}
+    held = {p: sha for p, (_mode, sha) in git.entries(tip, paths).items()}
+    files = [p for p in paths if (top / p).is_file() and not (top / p).is_symlink()]
+    pending: dict[str, Optional[str]] = {
+        p: sha for p, sha in zip(files, git.hash_files(top, files)) if held.get(p) != sha
+    }
+    pending.update({p: None for p in paths if p in held and not (top / p).exists()})
+    return pending
+
+
+def update_message(name: str, day: str, pending: dict[str, Optional[str]]) -> str:
+    lines = [f"{PENDING_TRAILER}{pending[p] or '-'} {json.dumps(p, ensure_ascii=False)}" for p in sorted(pending)]
+    return "\n\n".join([f"project({name}): update {day}", *(["\n".join(lines)] if lines else [])])
+
+
+def parse_update_message(name: str, message: str) -> Optional[dict[str, Optional[str]]]:
+    """The pending files recorded in an ``update apply`` commit message of ``name`` (none
+    for engine 0.5.0 and older); None when it is not such a message."""
+    lines = message.split("\n")  # not splitlines(): a path may hold U+2028
+    if not re.fullmatch(rf"project\({re.escape(name)}\): update \d{{4}}-\d{{2}}-\d{{2}}", lines[0]):
+        return None
+    pending: dict[str, Optional[str]] = {}
+    for line in lines[1:]:
+        if line.startswith(PENDING_TRAILER):
+            blob, _, quoted = line[len(PENDING_TRAILER):].partition(" ")
+            try:
+                pending[str(json.loads(quoted))] = None if blob == "-" else blob
+            except ValueError:
+                continue  # edited by hand: that file is not covered
+    return pending
+
+
 # ---- sub-commands -------------------------------------------------------------
 
 
@@ -362,8 +410,12 @@ def cmd_apply(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
     p_tree = ctx.git.build_tree(tip, ctx.git.blob_changes(files))
     updates = []
     p_commit = None
-    if p_tree != ctx.git.tree_of(tip):
-        p_commit = ctx.git.commit_tree(p_tree, [tip], f"project({name}): update {ctx.today}")
+    # The commit marks what this update covers: its parent, plus the files still uncommitted.
+    # So it is made even without a file change, unless the tip already says exactly that.
+    message = update_message(name, ctx.today, pending_files(ctx, name, tip))
+    changed = p_tree != ctx.git.tree_of(tip)
+    if changed or ctx.git.run("log", "-1", "--format=%B", tip).rstrip("\n") != message:
+        p_commit = ctx.git.commit_tree(p_tree, [tip], message)
         updates.append(RefUpdate(pref, p_commit, tip))
 
     c_tip = ctx.git.rev(cref)
@@ -387,7 +439,8 @@ def cmd_apply(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
         worklog=wl_path, worklog_appended=existing is not None,
     )
     if p_commit:
-        out.say(f"{short_ref(pref)}: {p_commit[:10]} (PROJECT.md, INDEX last_updated {ctx.today})")
+        what = f"PROJECT.md, INDEX last_updated {ctx.today}" if changed else "no file change; marks this update"
+        out.say(f"{short_ref(pref)}: {p_commit[:10]} ({what})")
     else:
         out.say(f"{short_ref(pref)}: unchanged")
     if index_note:

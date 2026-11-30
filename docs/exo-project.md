@@ -109,6 +109,12 @@ The first output line is machine-readable: `result: ok|noop|rejected|error|usage
   sub-sections, no `## ` heading) **before** writing anything; then it writes `PROJECT.md`
   plus the INDEX `last_updated` to `project/<name>` and the work_log to `content/<today>` in
   one transaction. `last_updated` is set to today by the CLI.
+- The `project/<name>` commit of `apply` (`project(<name>): update <date>`) marks what the
+  update covers, which [`day survey`](exo-day.md) reads. Its parent is the branch tip at
+  that moment, and it carries one trailer `Exo-Pending: <blob id, or - for a deletion>
+  "<path as a JSON string>"` per file under `projects/<name>/` (`PROJECT.md` apart) that the
+  checkout holds uncommitted and the tip does not. The checkout is only read. The commit is
+  made even when no file changes, unless the tip already is that same update commit.
 - The command's `load` also lists the project's todos (`todo list --project <name> --json`,
   read-only), and `update`, after `apply` succeeds, offers the todos that look done and the
   `needs-triage` ones in one question; only entries the user ticks are marked done

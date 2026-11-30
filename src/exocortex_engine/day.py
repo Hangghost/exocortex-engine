@@ -38,6 +38,7 @@ from .project import (
     Out,
     _Parser,
     content_ref,
+    parse_update_message,
     project_ref,
     run,
     utf8_streams,
@@ -211,6 +212,46 @@ def _last_landing(ctx: Ctx, name: str) -> tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+def _is_material(name: str, path: str) -> bool:
+    """A file of the project other than its progress snapshots, ``PROJECT.md`` and
+    ``ROADMAP.yaml`` (rewritten by updates and revisions). Progress and milestone share
+    this rule; a milestone sets the notes under ``context/`` aside as well."""
+    snapshots = (project_md.project_path(name), roadmap.roadmap_path(name))
+    return path.startswith(f"projects/{name}/") and path not in snapshots
+
+
+def _last_update(ctx: Ctx, name: str, tip: str) -> tuple[Optional[str], Optional[str], dict[str, Optional[str]]]:
+    """``(commit, YYYY-MM-DD, pending files it recorded)`` of the latest ``update apply``
+    commit of ``name`` reachable from ``tip``; ``(None, None, {})`` without one."""
+    out = ctx.git.run("log", "--topo-order", "-z", "--format=%H%x09%cs%x09%B", "--basic-regexp",
+                      f"--grep=^project({name}): update ", tip)
+    for record in out.split("\0"):
+        sha, day, message = (record.split("\t", 2) + ["", ""])[:3]
+        pending = parse_update_message(name, message)
+        if pending is not None:
+            return sha, day, pending
+    return None, None, {}
+
+
+def _new_work(ctx: Ctx, name: str, update: str, tip: str, pending: dict[str, Optional[str]]) -> int:
+    """Commits after ``update`` that bring material it had not seen: a path that is not a
+    snapshot, left with other content than the update found uncommitted in the checkout."""
+    out = ctx.git.run("log", "-z", "--raw", "--no-abbrev", "--no-renames", "--format=%H",
+                      f"{update}..{tip}", "--", f"projects/{name}/")
+    found: set[str] = set()
+    commit, tokens = "", iter(out.split("\0"))
+    for token in tokens:
+        meta = token.lstrip("\n")
+        if not meta.startswith(":"):
+            commit = meta or commit
+            continue
+        path, blob = next(tokens), meta.split(" ")[3]
+        left = blob if blob.strip("0") else None  # all zeros: deleted
+        if _is_material(name, path) and pending.get(path, "") != left:
+            found.add(commit)
+    return len(found)
+
+
 def _progress(ctx: Ctx, name: str, uncommitted: int) -> dict[str, Any]:
     pref = project_ref(name)
     tip = ctx.git.rev(pref)
@@ -219,16 +260,10 @@ def _progress(ctx: Ctx, name: str, uncommitted: int) -> dict[str, Any]:
                 if ctx.git.rev(r) and ctx.git.read_bytes(r, today_path) is not None]
     last, since, after_update, update_day = None, None, None, None
     if tip is not None:
-        line = ctx.git.run("log", "-1", "--format=%H%x09%cs%x09%s", tip, "--", project_md.project_path(name)).strip()
-        last, last_day, subject = (line.split("\t", 2) + ["", ""])[:3] if line else (None, "", "")
+        last = ctx.git.run("log", "-1", "--format=%H", tip, "--", project_md.project_path(name)).strip() or None
         since = _count(ctx, last, tip) if last else _count(ctx, ctx.main, tip)
-        after_update = since
-        if last and subject.startswith(f"project({name}): update "):
-            # An update covers the day it was made: the commits that day after it (eod commits
-            # the project's files right after updating) are already in that day's work_log.
-            update_day = last_day
-            days = ctx.git.run("log", "--format=%cs", f"{last}..{tip}").split()
-            after_update = sum(1 for d in days if d > last_day)
+        update, update_day, pending = _last_update(ctx, name, tip)
+        after_update = _new_work(ctx, name, update, tip, pending) if update else since
     return {
         "branch": short_ref(pref) if tip else None,
         "last_project_md_commit": last,
@@ -253,10 +288,8 @@ def _milestone(ctx: Ctx, name: str) -> dict[str, Any]:
     days = _days(ctx, landed_day) if landed_day else None
     base = ctx.git.merge_base(main_tip, tip)
     scope, notes = f"projects/{name}/", f"projects/{name}/context/"
-    # progress snapshots: rewritten by updates and revisions, not material of their own
-    snapshots = {project_md.project_path(name), roadmap.roadmap_path(name)}
     changed = ctx.git.changed_paths(base, tip, [scope]) if base and ahead else []
-    material = [p for p in changed if not p.startswith(notes) and p not in snapshots]
+    material = [p for p in changed if _is_material(name, p) and not p.startswith(notes)]
     triggers: list[dict[str, Any]] = []
     if ahead:
         if ahead >= AHEAD_MIN:

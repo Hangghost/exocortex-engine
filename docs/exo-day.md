@@ -58,20 +58,40 @@ JSON keys (`--json`; also `result`, `command`, `messages`):
 
 ### Progress
 
+An update covers what the project held when it ran: the tip of `project/<name>` and the
+files under `projects/<name>/` still uncommitted in the checkout (`/exo:eod` updates
+`PROJECT.md` first and commits the project's files after). `update apply` records both in
+its commit, the tip as its parent and the files as `Exo-Pending:` trailers
+([exo-project.md](exo-project.md)). No date is compared.
+
 - `commits_since_project_md`: commits on `project/<name>` since `PROJECT.md` last changed
   there (since it left main when it never did).
-- `update_day`: when that last change is an `update apply` commit
-  (`project(<name>): update <date>`), its committer date (`YYYY-MM-DD`); otherwise `null`.
-- `commits_since_update`: `commits_since_project_md` without the commits made on
-  `update_day`. An update covers the day it was made: `/exo:eod` updates `PROJECT.md` first
-  and commits the project's files after, and those files are in that day's work_log, so the
-  closing commit is not progress the next morning. Without an update (`new`, a hand edit of
-  `PROJECT.md`) every commit counts. Dates are committer dates, so a commit made after
-  midnight in the same eod run counts as the next day's.
+- `update_day`: the committer date (`YYYY-MM-DD`) of the latest `update apply` commit
+  (subject exactly `project(<name>): update <date>`) on the branch; `null` without one.
+  Information only.
+- `commits_since_update`: the commits after that update commit that bring material it had not
+  seen. A commit counts when it leaves a path under `projects/<name>/`, other than the
+  progress snapshots `PROJECT.md` and `ROADMAP.yaml`, with content (or a deletion) the
+  update had not recorded. So:
+  - committing the files the update saw is not progress, whenever it happens (the closing
+    commit of an eod run, also after midnight);
+  - work after the update is progress, on the same day too, including a further change to a
+    recorded file;
+  - commits of snapshots only (a roadmap revision, a hand edit of `PROJECT.md`) are not
+    progress; notes under `context/` are.
+
+  Without an update commit (`new`, then hand edits) it equals `commits_since_project_md`:
+  every commit counts.
 - `uncommitted`: working-tree paths that would go to `project/<name>`.
 - `today_worklog_on`: where today's work_log exists (`content/<today>`, `main`).
 - `has_progress`: `commits_since_update > 0 or uncommitted > 0`. `/exo:eod` also skips a
-  project whose `today_worklog_on` is not empty (updated today).
+  project whose `today_worklog_on` is not empty (updated today), so it asks about work done
+  after an update from the next day on.
+
+Limits: an update commit of engine 0.5.0 or older records no files, so every later commit
+with material counts, its closing commit included (once, until the next update). Only the
+checkout `update apply` ran in is recorded: files uncommitted in another worktree count when
+they are committed.
 
 ### Milestone recommendation
 

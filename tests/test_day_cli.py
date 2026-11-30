@@ -5,7 +5,6 @@ import json
 import subprocess
 import sys
 import unittest
-from datetime import date, timedelta
 from pathlib import Path
 
 from _workspace import WorkspaceCase
@@ -202,35 +201,153 @@ class SurveyTests(DayCase):
         self.assertEqual(pr["today_worklog"], f"contexts/work_logs/{DAY}_alpha_update.md")
         self.assertEqual(pr["today_worklog_on"], [f"content/{DAY}"])
 
-    def test_eod_closing_commit_is_not_progress_the_next_day(self):
-        """``/exo:eod`` updates PROJECT.md first and commits the project's files after, so
-        ``project/<name>`` always ends with one commit newer than PROJECT.md. That commit was
-        already covered by the update and must not read as progress the next day."""
-        self.write("projects/alpha/report.md", "the day's work\n")
-        self.assertEqual(self.survey()["projects"][0]["progress"]["uncommitted"], 1)
+    # ---- progress since the update ----
+
+    def update(self, l0: str = "alpha after update", **kw) -> None:
         md = (
-            "---\nlast_updated: 2026-01-02\nstatus: active\nl0: alpha after eod\n---\n\n# Alpha\n\n"
-            "## 目標 / 動機\n\ngoal\n\n## 現況\n\nreport drafted\n\n## 下一步\n\n- next\n"
+            f"---\nlast_updated: 2026-01-02\nstatus: active\nl0: {l0}\n---\n\n# Alpha\n\n"
+            "## 目標 / 動機\n\ngoal\n\n## 現況\n\nnow better\n\n## 下一步\n\n- next\n"
         )
         p = self.mod("project", "update", "alpha", "apply", "--project-md", self.tmpfile("p.md", md),
-                     "--worklog-section", self.tmpfile("s.md", SECTION))
+                     "--worklog-section", self.tmpfile("s.md", SECTION), **kw)
         self.assertEqual(p.returncode, 0, p.stdout)
-        self.commit_content("projects/alpha/report.md")  # eod step 5, after the update
+
+    def progress(self, today: str = DAY) -> tuple[int, bool]:
+        pr = self.survey(today=today)["projects"][0]["progress"]
+        return pr["commits_since_update"], pr["has_progress"]
+
+    @staticmethod
+    def at(stamp: str) -> dict:
+        return {"GIT_COMMITTER_DATE": f"{stamp}:00+00:00"}
+
+    def commit_work(self, path: str, text: str, at: str, today: str = DAY) -> None:
+        """Write ``path`` and commit it to the project branch at ``at``."""
+        self.write(path, text)
+        self.commit_pending(path, at=at, today=today)
+
+    def commit_pending(self, *paths: str, at: str, today: str = DAY) -> None:
+        p = self.mod("content", "commit", "--only", *paths, today=today, env=self.at(at))
+        self.assertEqual(p.returncode, 0, p.stdout)
+
+    def test_eod_closing_commit_is_not_progress(self):
+        """``/exo:eod`` updates PROJECT.md first and commits the project's files after. Files
+        the working tree already held at the update were seen by it, so that closing commit
+        is not progress, neither the same day nor the next."""
+        self.write("projects/alpha/report.md", "the day's work\n")
+        self.assertEqual(self.survey()["projects"][0]["progress"]["uncommitted"], 1)
+        self.update(env=self.at(f"{DAY}T17:00"))
+        self.commit_pending("projects/alpha/report.md", at=f"{DAY}T17:05")  # eod step 5
         for today in (DAY, TOMORROW):
             pr = self.survey(today=today)["projects"][0]["progress"]
-            self.assertFalse(pr["has_progress"], today)
+            self.assertEqual((pr["commits_since_update"], pr["uncommitted"], pr["has_progress"]), (0, 0, False), today)
             self.assertEqual(pr["commits_since_project_md"], 1)  # the raw count keeps its meaning
-            self.assertEqual((pr["commits_since_update"], pr["uncommitted"]), (0, 0), today)
-        self.assertIsNotNone(pr["update_day"])
-        # work committed on a later day is progress again
-        later = (date.today() + timedelta(days=1)).isoformat() + "T12:00:00+00:00"
-        self.write("projects/alpha/more.md", "---\nl0: more\n---\n\nnext day\n")
-        p = self.mod("content", "commit", "--only", "projects/alpha/more.md", today=TOMORROW,
-                     env={"GIT_COMMITTER_DATE": later})
+        self.assertEqual(pr["update_day"], DAY)
+
+    def test_closing_commit_after_midnight_is_not_progress(self):
+        """Update at 23:58, closing commit at 00:01 the next day."""
+        self.write("projects/alpha/report.md", "the day's work\n")
+        self.update(env=self.at(f"{DAY}T23:58"))
+        self.commit_pending("projects/alpha/report.md", at=f"{TOMORROW}T00:01", today=TOMORROW)
+        self.assertEqual(self.progress(TOMORROW), (0, False))
+
+    def test_same_day_work_after_the_update_is_progress(self):
+        """Update at noon, more work committed in the afternoon of the same day: a new
+        file, and a further edit of a file the update had already seen."""
+        self.write("projects/alpha/report.md", "morning\n")
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.commit_pending("projects/alpha/report.md", at=f"{DAY}T12:05")
+        self.assertEqual(self.progress(), (0, False))
+        self.commit_work("projects/alpha/more.md", "afternoon\n", at=f"{DAY}T15:00")
+        for today in (DAY, TOMORROW):
+            self.assertEqual(self.progress(today), (1, True), today)
+        self.commit_work("projects/alpha/report.md", "morning\nafternoon\n", at=f"{DAY}T16:00")
+        self.assertEqual(self.progress(TOMORROW), (2, True))
+
+    def test_crlf_checkout_closing_commit_is_not_progress(self):
+        """``core.autocrlf`` (Windows): the record and the commit store the same blob."""
+        self.git("config", "core.autocrlf", "true")
+        self.write("projects/alpha/report.md", "line one\r\nline two\r\n")
+        self.update()
+        self.commit_pending("projects/alpha/report.md", at=f"{DAY}T18:00")
+        self.assertEqual(self.progress(TOMORROW), (0, False))
+
+    def test_file_changed_between_the_update_and_its_commit_is_progress(self):
+        self.write("projects/alpha/report.md", "seen by the update\n")
+        self.update()
+        self.commit_work("projects/alpha/report.md", "changed after the update\n", at=f"{DAY}T18:00")
+        self.assertEqual(self.progress(), (1, True))
+
+    def test_one_new_path_makes_the_whole_commit_progress(self):
+        self.write("projects/alpha/report.md", "seen by the update\n")
+        self.update()
+        self.write("projects/alpha/new.md", "not seen\n")
+        self.commit_pending("projects/alpha", at=f"{DAY}T18:00")
+        self.assertEqual(self.progress(), (1, True))
+
+    def seed(self, path: str) -> None:
+        """``path`` tracked on both ``main`` (the checkout) and ``project/alpha``."""
+        self.write(path, "old\n")
+        self.git("add", path)
+        self.git("commit", "-q", "-m", "seed")
+        self.git("branch", "-f", "project/alpha", "main")
+        self.git("push", "-q", "origin", "main", "project/alpha")
+
+    def test_covered_work_split_over_commits_with_a_deletion_and_any_file_name(self):
+        self.seed("projects/alpha/old.md")
+        (self.ws / "projects/alpha/old.md").unlink()
+        self.write("projects/alpha/報告 草稿.md", "draft\n")
+        self.update()
+        self.commit_pending("projects/alpha/old.md", at=f"{DAY}T18:00")
+        self.commit_pending("projects/alpha/報告 草稿.md", at=f"{DAY}T18:01")
+        self.assertIsNone(self.show("project/alpha", "projects/alpha/old.md"))
+        self.assertEqual(self.progress(TOMORROW), (0, False))
+
+    def test_deletion_after_the_update_is_progress(self):
+        self.seed("projects/alpha/old.md")
+        self.update()
+        (self.ws / "projects/alpha/old.md").unlink()
+        self.commit_pending("projects/alpha/old.md", at=f"{DAY}T18:00")
+        self.assertEqual(self.progress(), (1, True))
+
+    def test_snapshot_only_commits_after_the_update_are_not_progress_notes_are(self):
+        self.update()
+        self.git("switch", "-q", "project/alpha")
+        self.write("projects/alpha/ROADMAP.yaml", "project: alpha\n")
+        self.git("add", "projects/alpha/ROADMAP.yaml")
+        self.git("commit", "-q", "-m", "roadmap")
+        md = (self.ws / "projects/alpha/PROJECT.md").read_text(encoding="utf-8")
+        self.write("projects/alpha/PROJECT.md", md + "\nhand edit\n")
+        self.git("commit", "-q", "-am", "hand edit")
+        self.git("switch", "-q", "main")
+        self.assertEqual(self.progress(TOMORROW), (0, False))
+        self.commit_work("projects/alpha/context/n.md", "a note\n", at=f"{DAY}T19:00")
+        self.assertEqual(self.progress(), (1, True))
+
+    def test_second_update_covers_the_work_committed_before_it(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.commit_work("projects/alpha/report.md", "afternoon\n", at=f"{DAY}T15:00")
+        self.assertEqual(self.progress(), (1, True))
+        self.update(env=self.at(f"{DAY}T17:00"))  # same PROJECT.md as at noon
+        self.assertEqual(self.progress(TOMORROW), (0, False))
+
+    def test_update_commit_without_a_record_covers_up_to_itself_only(self):
+        """An update commit of engine 0.5.0 records no working-tree files: it covers what
+        the branch held, and every later commit with material is progress."""
+        self.update()
+        self.git("switch", "-q", "project/alpha")
+        self.git("commit", "-q", "--amend", "-m", f"project(alpha): update {DAY}")
+        self.git("switch", "-q", "main")
+        self.assertEqual(self.progress(), (0, False))
+        self.commit_work("projects/alpha/report.md", "later\n", at=f"{DAY}T18:00")
+        self.assertEqual(self.progress(), (1, True))
+
+    def test_a_commit_message_starting_like_an_update_is_not_one(self):
+        self.update()
+        self.write("projects/alpha/report.md", "later\n")
+        p = self.mod("content", "commit", "--only", "projects/alpha/report.md",
+                     "--project-message", "alpha", "project(alpha): update the report")
         self.assertEqual(p.returncode, 0, p.stdout)
-        pr = self.survey(today=TOMORROW)["projects"][0]["progress"]
-        self.assertEqual((pr["commits_since_project_md"], pr["commits_since_update"], pr["has_progress"]),
-                         (2, 1, True))
+        self.assertEqual(self.progress(), (1, True))
 
     def test_progress_snapshots_are_not_substantive(self):
         """``PROJECT.md`` (rewritten by every update) and ``ROADMAP.yaml`` are progress
