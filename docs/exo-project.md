@@ -175,6 +175,12 @@ The workspace may pin the contract in `.exocortex/instance.toml` with a top-leve
    claude plugin install exo@exocortex-engine --scope project
    ```
 
+   A project-scope install is recorded per Claude Code configuration directory and per
+   repository. Run `claude plugin install exo@exocortex-engine --scope project` once in every
+   configuration directory you use (each `CLAUDE_CONFIG_DIR`) for every workspace repository;
+   `enabledPlugins` in `.claude/settings.json` alone does not load the plugin. Worktrees of an
+   installed repository need no separate install.
+
    The commands are `/exo:project`, `/exo:content`, `/exo:roadmap` ([exo-roadmap.md](exo-roadmap.md)),
    `/exo:todo` ([exo-todo.md](exo-todo.md)), `/exo:next` ([exo-next.md](exo-next.md)),
    `/exo:onboard` and `/exo:eod` ([exo-onboard-eod.md](exo-onboard-eod.md), with

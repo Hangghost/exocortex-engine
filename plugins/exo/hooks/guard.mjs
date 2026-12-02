@@ -105,13 +105,16 @@ function loadConfig(file) {
 // ---- command splitting ------------------------------------------------------
 
 // Split a command line into segments, one list of words per simple command. Separators are
-// ; && || | & newlines and parentheses (braces too in PowerShell). Heredoc bodies, comments and
-// redirections are dropped; $(...), backticks and <(...) become segments of their own. A word
+// ; && || | & newlines and parentheses (braces too in PowerShell). Heredoc bodies and comments
+// are dropped, redirections are taken out of the words (the targets they write are listed in
+// `segments.redirects`); $(...), backticks and <(...) become segments of their own. A word
 // keeps its unquoted `value` and its source text `raw`. Throws on an unclosed quote or
 // substitution. `ps` switches to PowerShell quoting (backtick escapes, backslash is literal).
 function splitCommand(src, ps) {
   const escape = ps ? "`" : "\\";
   const segments = [];
+  const redirects = []; // targets of > >> >| &> N>, kept apart from the words
+  segments.redirects = redirects;
   const unparsable = () => {
     throw new SyntaxError("command");
   };
@@ -130,8 +133,10 @@ function splitCommand(src, ps) {
     };
     const endWord = () => {
       if (!word) return;
-      if (redirect) redirect = false; // the redirect target is not an argument
-      else words.push({ value: word.value, raw: src.slice(word.start, word.end) });
+      if (redirect) {
+        if (redirect === "write") redirects.push(word.value); // not an argument, but a file written
+        redirect = false;
+      } else words.push({ value: word.value, raw: src.slice(word.start, word.end) });
       word = null;
     };
     const endSegment = () => {
@@ -245,8 +250,9 @@ function splitCommand(src, ps) {
       } else if (c === "<" || c === ">" || (c === "&" && n === ">")) {
         if (word && /^(\d+|\*)$/.test(word.value)) word = null; // the fd of 2>file
         else endWord();
-        i += /^(?:<<<|&>>?|[<>]+[&|]?)/.exec(src.slice(i))[0].length;
-        redirect = true;
+        const op = /^(?:<<<|&>>?|[<>]+[&|]?)/.exec(src.slice(i))[0];
+        i += op.length;
+        redirect = op.includes(">") ? "write" : "read";
       } else if (c === "\n") {
         endSegment();
         i += 1;
@@ -317,11 +323,18 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 
 function gitCall(words) {
   let k = 0;
-  while (k < words.length && words[k].value.startsWith("-")) k += GIT_VALUE_OPTIONS.has(words[k].value) ? 2 : 1;
+  const dirs = [];
+  let pinned = false;
+  while (k < words.length && words[k].value.startsWith("-")) {
+    const v = words[k].value;
+    if (v === "-C") dirs.push(words[k + 1]?.value ?? "");
+    if (/^--(git-dir|work-tree)(=|$)/.test(v)) pinned = true;
+    k += GIT_VALUE_OPTIONS.has(v) ? 2 : 1;
+  }
   if (k >= words.length) return null;
   const args = words.slice(k + 1).map((w) => w.value);
   if (args.includes("-h") || args.includes("--help")) return null;
-  return { subject: words[k].value, args };
+  return { subject: words[k].value, args, dirs, pinned };
 }
 
 // The engine module an interpreter segment runs: { subject, rest }, or null.
@@ -410,22 +423,48 @@ const RAW_WRITE_VALUED = {
   push: ["-o", "--push-option", "--repo", "--receive-pack", "--exec"],
 };
 
+// `git branch` options that list, filter or edit settings of existing branches: no creation.
+const BRANCH_READS = [
+  "-l", "--list", "-a", "--all", "-r", "--remotes", "--show-current", "--contains", "--no-contains",
+  "--merged", "--no-merged", "--points-at", "-v", "--verbose", "-u", "--set-upstream-to",
+  "--unset-upstream", "--edit-description",
+];
+
+// `git branch <name> <start>` for a managed <name> is allowed only as the fetch-back that survey
+// suggests: <start> is `<remote>/<name>` (also spelled remotes/… or refs/remotes/…).
+function branchWritesManaged(p) {
+  if (p.has("-f", "-d", "-D", "-m", "-M", "-c", "-C", "--force", "--delete", "--move", "--copy")) {
+    return p.operands.some(namesManaged);
+  }
+  if (p.has(...BRANCH_READS)) return false;
+  const [name, start = "HEAD"] = p.operands;
+  if (name === undefined || !namesManaged(name)) return false;
+  const remote = start.replace(/^(?:refs\/)?remotes\//, "");
+  const slash = remote.indexOf("/");
+  return !(slash > 0 && remote.slice(slash + 1) === name);
+}
+
 function rawWritesManaged({ subject, args }) {
   const p = parseArgs(args, RAW_WRITE_VALUED[subject]);
-  if (subject === "branch" && !p.has("-f", "-d", "-D", "-m", "-M", "--force", "--delete", "--move")) return false;
+  if (subject === "branch") return branchWritesManaged(p);
   const onto = p.flags.get("--onto");
   return [...p.operands, ...(typeof onto === "string" ? [onto] : [])].some(namesManaged);
 }
 
-const WHOLE_TREE = new Set([".", "./", ".\\", ":/"]);
+const WHOLE_TREE = new Set([".", "./", ".\\", ":/", "*", "./*", ".\\*", ":/*"]);
 
 function discardsWorktree({ subject, args }) {
   if (subject === "reset") return parseArgs(args).has("--hard");
+  if (subject === "stash") return args[0] === "drop" || args[0] === "clear";
   if (subject === "clean") {
     const p = parseArgs(args, ["-e", "--exclude"]);
     return p.has("-f", "--force") && !p.has("-n", "--dry-run");
   }
+  if (subject === "switch") {
+    return parseArgs(args, ["-c", "-C", "--create", "--force-create", "--orphan", "--conflict"]).has("-f", "--force", "--discard-changes");
+  }
   const p = parseArgs(args, subject === "restore" ? ["-s", "--source", "--conflict"] : ["-b", "-B", "--orphan", "--conflict"]);
+  if (subject === "checkout" && p.has("-f", "--force")) return true;
   const paths = [...p.operands, ...p.paths];
   if (subject === "restore" && paths.length === 0) return true;
   return paths.some((a) => WHOLE_TREE.has(a));
@@ -501,13 +540,81 @@ function bareInterpreter(call, run, ctx) {
   return correctCommand(call.subject, call.rest, ctx);
 }
 
+// ---- where a git command acts -----------------------------------------------
+
+const CD_PROGRAMS = new Set(["cd", "pushd", "popd", "chdir", "set-location", "sl"]);
+const changesDirectory = (segments, ps) => segments.some((words) => CD_PROGRAMS.has(programOf(words, ps)?.name));
+
+// Only a path spelled out in full is resolved; a variable, `~` or a drive-less path is not.
+const absolute = (v) =>
+  (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(v) : v.startsWith("/")) && !VARIABLE.test(v);
+
+const within = (outer, inner) => {
+  const rel = path.relative(fold(outer), fold(inner));
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+};
+const realTree = (dir) => path.dirname(realDir(path.join(dir, "x")));
+
+// The root of the repository holding `dir`, and whether its `.git` is a directory (a linked
+// worktree or submodule has a file and shares refs with another repository).
+function repositoryOf(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    try {
+      return { root: d, plain: fs.statSync(path.join(d, ".git")).isDirectory() };
+    } catch {
+      // not here: look one level up
+    }
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+// True only when `dir` is in a plain repository that neither is nor contains the workspace.
+function leavesWorkspace(dir, workspace) {
+  const target = realTree(dir);
+  const home = realTree(workspace);
+  if (within(home, target)) return false;
+  const repository = repositoryOf(target);
+  return Boolean(repository?.plain) && !within(repository.root, home);
+}
+
+// The directory a git segment acts in, from its -C values (the first must be absolute) or the
+// directory the command was moved to; null when that cannot be told.
+function gitDirectory({ dirs, pinned }, base) {
+  if (pinned || (!dirs.length && !base)) return null;
+  let dir = base ?? null;
+  for (const d of dirs) {
+    if (VARIABLE.test(d) || d.startsWith("~")) return null;
+    if (dir === null && !absolute(d)) return null;
+    dir = dir === null ? d : path.resolve(dir, d);
+  }
+  return dir;
+}
+
+// `cd <absolute> && <rest>` -> { dir, rest } when the command starts that way, else null. Only
+// an `&&` chain: after `;`, a newline or `||` the rest would run in the old directory if `cd` failed.
+function leadingCd(command, ps) {
+  for (let at = command.indexOf("&&"); at >= 0; at = command.indexOf("&&", at + 2)) {
+    let head;
+    try {
+      head = splitCommand(command.slice(0, at), ps);
+    } catch {
+      continue; // that && sits inside a quote
+    }
+    if (head.length !== 1 || head[0].length !== 2 || head[0][0].value !== "cd") continue;
+    const rest = command.slice(at + 2);
+    const chained = !/[;|&\n()`]/.test(rest.replaceAll("&&", " "));
+    return chained && absolute(head[0][1].value) ? { dir: head[0][1].value, rest } : null;
+  }
+  return null;
+}
+
 // Conditions beyond a card's `program` and `pattern`, keyed by card id. A check returns false
 // (no hit), true, or a string appended to the card's message.
 const CHECKS = {
   G1: switchesToManaged,
   G2: rawWritesManaged,
   G3: discardsWorktree,
-  G4: ({ args }) => !["list", "show"].includes(args[0]),
+  G4: ({ args }) => !["list", "show", "drop", "clear"].includes(args[0]), // drop and clear are G3
   G5: bareInterpreter,
   G6: forcesPush,
 };
@@ -523,7 +630,11 @@ function loadCards() {
     try {
       const text = [card.id, card.invariant, card.message, card.pattern];
       if (!text.every((s) => typeof s === "string" && s) || !["deny", "annotate"].includes(card.strength)) return [];
-      if (card.tool === "write") return [{ ...card, re: new RegExp(card.pattern, CASELESS ? "i" : "") }];
+      if (card.tool === "write") {
+        // `shell`: a looser pattern; when present the card also judges what a shell command writes.
+        const shellRe = typeof card.shell === "string" ? new RegExp(card.shell, CASELESS ? "i" : "") : null;
+        return [{ ...card, re: new RegExp(card.pattern, CASELESS ? "i" : ""), shellRe }];
+      }
       if (card.tool !== "shell" || typeof card.program !== "string") return [];
       return [{ ...card, re: new RegExp(card.pattern), programRe: new RegExp(`^(?:${card.program})$`) }];
     } catch {
@@ -532,21 +643,83 @@ function loadCards() {
   });
 }
 
-function judgeShell(command, cards, ctx, hit) {
-  let segments;
-  let parsed = true;
+function parseShell(command, ps) {
   try {
-    segments = splitCommand(command, ctx.ps);
+    return { segments: splitCommand(command, ps), parsed: true };
   } catch {
-    segments = roughSegments(command);
-    parsed = false;
+    return { segments: roughSegments(command), parsed: false };
   }
+}
+
+function judgeShell(command, cards, ctx, hit) {
+  const whole = parseShell(command, ctx.ps);
+  const lead = whole.parsed ? leadingCd(command, ctx.ps) : null;
+  const chain = lead && parseShell(lead.rest, ctx.ps);
+  if (chain?.parsed && !changesDirectory(chain.segments, ctx.ps)) {
+    judgeSegments(chain, cards, { ...ctx, base: lead.dir }, hit);
+    judgeShellWrites(chain, lead.rest, cards, { ...ctx, base: lead.dir }, hit);
+  } else {
+    const moved = changesDirectory(whole.segments, ctx.ps); // relative paths no longer mean the cwd
+    judgeSegments(whole, cards, ctx, hit);
+    judgeShellWrites(whole, command, cards, { ...ctx, moved }, hit);
+  }
+}
+
+// ---- files a shell command writes (only the cards that ask for it) ----------
+
+const WRITES_EACH = new Set([
+  "tee", "mv", "rm", "truncate", "set-content", "add-content", "out-file", "clear-content", "remove-item",
+  "move-item", "sc", "ac", "ri", "del", "erase", "mi", "move",
+]);
+const WRITES_LAST = new Set(["cp", "install", "copy-item", "copy", "cpi"]);
+const IN_PLACE = /^(?:--in-place(?:=.*)?|-[A-Za-z]*i.*)$/;
+const WRITER_WORDS = />|\b(?:tee|sed|mv|cp|rm|dd|truncate|install|set-content|add-content|out-file|clear-content|remove-item)\b/i;
+
+// The files a command's program overwrites, moves or removes, as typed.
+function writtenBy({ name, args }) {
+  const values = args.map((w) => w.value);
+  const files = values.filter((v) => !v.startsWith("-"));
+  if (WRITES_EACH.has(name)) return files;
+  if (WRITES_LAST.has(name)) return files.slice(-1);
+  if (name === "sed") return values.some((v) => IN_PLACE.test(v)) ? files : [];
+  if (name === "dd") return values.filter((v) => v.startsWith("of=")).map((v) => v.slice(3));
+  return [];
+}
+
+function judgeShellWrites({ segments, parsed }, command, cards, ctx, hit) {
+  const guarded = cards.filter((card) => card.tool === "write" && card.shellRe);
+  if (!guarded.length) return;
+  if (!parsed) {
+    // Unsplittable: any word that looks like the file, next to anything that looks like a write.
+    const words = command.split(/[\s"'<>=]+/);
+    for (const card of guarded) if (WRITER_WORDS.test(command) && words.some((w) => card.shellRe.test(w))) hit(card, "");
+    return;
+  }
+  const targets = [...segments.redirects, ...segments.flatMap((words) => {
+    const run = programOf(words, ctx.ps);
+    return run ? writtenBy(run) : [];
+  })];
+  for (const target of targets) {
+    const text = ctx.ps || process.platform === "win32" ? target.replace(/\\/g, "/") : target;
+    if (ctx.moved || VARIABLE.test(target) || target.startsWith("~")) {
+      // Where it points cannot be told: the file name alone decides.
+      for (const card of guarded) if (card.shellRe.test(target.replace(/\\/g, "/"))) hit(card, "");
+    } else judgeWrite(text, guarded, ctx, hit, ctx.base ?? ctx.cwd);
+  }
+}
+
+function judgeSegments({ segments, parsed }, cards, ctx, hit) {
   for (const words of segments) {
     const run = programOf(words, ctx.ps);
     if (!run) continue;
     let call = null;
-    if (run.name === "git") call = gitCall(run.args);
-    else if (parsed) call = engineCall(run);
+    if (run.name === "git") {
+      call = gitCall(run.args);
+      // A command aimed at a repository elsewhere is not about this workspace.
+      const pinned = words.some((w) => /^GIT_(DIR|WORK_TREE|COMMON_DIR)=/.test(w.value));
+      const dir = call && parsed && !pinned ? gitDirectory(call, ctx.base) : null;
+      if (dir && leavesWorkspace(dir, ctx.workspace)) continue;
+    } else if (parsed) call = engineCall(run);
     if (!call) continue;
     for (const card of cards) {
       if (card.tool !== "shell" || !card.programRe.test(run.name) || !card.re.test(call.subject)) continue;
@@ -556,8 +729,8 @@ function judgeShell(command, cards, ctx, hit) {
   }
 }
 
-function judgeWrite(file, cards, ctx, hit) {
-  const target = realDir(path.resolve(ctx.cwd, file));
+function judgeWrite(file, cards, ctx, hit, from = ctx.cwd) {
+  const target = realDir(path.resolve(from, file));
   const root = path.dirname(realDir(path.join(ctx.workspace, "x")));
   const relative = path.relative(fold(root), fold(target)).split(path.sep).join("/");
   for (const card of cards) {

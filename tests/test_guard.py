@@ -95,7 +95,7 @@ class GuardCase(unittest.TestCase):
 
 class Cards(GuardCase):
     def test_card_file(self) -> None:
-        self.assertEqual(list(CARDS), ["G1", "G2", "G3", "G4", "G5", "G6", "G7a", "G7b"])
+        self.assertEqual(list(CARDS), ["G1", "G2", "G3", "G4", "G5", "G6", "G7a", "G7b", "G8"])
         for cid, card in CARDS.items():
             self.assertEqual(card["strength"], "annotate" if cid == "G4" else "deny", cid)
             self.assertTrue(card["positive"] and card["negative"] and card["invariant"] and card["message"], cid)
@@ -130,6 +130,203 @@ class Cards(GuardCase):
         for path in paths:
             with self.subTest(path=path):
                 self.assertEqual(self.ids(self.write(str(self.ws / path))) == ["G7b"], is_contexts_index_path(path))
+
+
+class Round2Cards(GuardCase):
+    def test_stash_drop_and_clear_are_denied_by_g3_alone(self) -> None:
+        for command in ("git stash drop", "git stash clear", "git -C . stash drop stash@{0}"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G3")
+        out = self.sh("git stash pop")  # the other stash forms stay an annotation
+        self.assertEqual((self.ids(out), out.get("permissionDecision")), (["G4"], None))
+
+    def test_forced_switch_and_checkout_in_compound_forms(self) -> None:
+        for command in ("git fetch && git switch -f main", "cd projects && git checkout --force",
+                        "git switch --discard-changes -c tidy", "git checkout -fb tidy"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G3")
+
+    def test_creating_a_managed_branch_needs_the_same_name_from_a_remote(self) -> None:
+        for command in ("git branch project/new main", "git branch project/new", "git branch content/2026-03-10 HEAD~1",
+                        "git branch project/alpha origin/project/beta", "git branch project/alpha project/alpha",
+                        "git branch --track project/alpha origin/content/x", "git -C . branch -q content/x main"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G2")
+        # the commands the audit suggests (any remote name), and the other spellings of the same ref
+        self.assertSilent([
+            f"git branch project/{name} {remote}/project/{name}" for remote in ("origin", "upstream") for name in ("alpha", "x-y")
+        ] + [
+            "git branch content/2026-03-10 origin/content/2026-03-10",
+            "git branch --track project/alpha refs/remotes/origin/project/alpha",
+            "git branch -q project/alpha remotes/origin/project/alpha",
+            "git branch -d feature/tidy", "git branch --show-current", "git branch -a", "git branch --merged main",
+        ])
+
+
+class Scope(GuardCase):
+    """A git command is not judged only when its absolute -C (or a leading `cd <absolute> &&`)
+    provably points at another plain repository; everything else is judged as before."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.other = self.tmp / "other"
+        (self.other / ".git").mkdir(parents=True)
+        (self.other / "sub").mkdir()
+        self.o = self.other.as_posix()
+        self.w = self.ws.as_posix()
+
+    def test_absolute_dash_c_outside_the_workspace_is_not_judged(self) -> None:
+        o = self.o
+        self.assertSilent([
+            f"git -C {o} reset --hard", f"git -C {o}/sub clean -fd", f"git -C {o} push --force origin main",
+            f"git -C {o} checkout project/alpha", f"git -C {o} stash drop", f"git -C {o} -c core.pager=cat reset --hard",
+            f"git -C {o} -C sub reset --hard", f"git -C '{o}' reset --hard", f"echo ok && git -C {o} reset --hard",
+            f"git -C {o} reset --hard | cat", f"x=$(git -C {o} reset --hard)",
+        ])
+
+    def test_leading_cd_chain_outside_the_workspace_is_not_judged(self) -> None:
+        o = self.o
+        self.assertSilent([
+            f"cd {o} && git reset --hard", f"cd '{o}' && git status && git reset --hard", f"cd {o}/sub && git push -f",
+            f"cd {o} && git -C sub reset --hard", f"cd {o} && git reset --hard 2>/dev/null",
+        ])
+        self.assertSilent([f"cd {o} && git reset --hard"], cwd=self.ws / "projects")
+
+    def test_everything_else_is_judged_as_before(self) -> None:
+        o, w = self.o, self.w
+        for command, card in [
+            (f"git -C {w} reset --hard", "G3"),  # inside the workspace
+            (f"git -C {w}/projects reset --hard", "G3"),
+            (f"git -C {w}/../workspace reset --hard", "G3"),
+            ("git -C ../other reset --hard", "G3"),  # relative
+            ("git -C other reset --hard", "G3"),
+            ("git -C $OTHER reset --hard", "G3"),  # variable, ~, substitution
+            ("git -C ~/other reset --hard", "G3"),
+            (f"git -C $(echo {o}) reset --hard", "G3"),
+            (f"cd {o} && git -C ../workspace reset --hard", "G3"),  # lands back in the workspace
+            (f"git -C {o} status && git reset --hard", "G3"),  # only the segment aimed elsewhere is spared
+            (f"cd {o}; git reset --hard", "G3"),  # not an && chain: cd may fail
+            (f"cd {o}\ngit reset --hard", "G3"),
+            (f"cd {o} || git reset --hard", "G3"),
+            (f"cd {o} && git status; git reset --hard", "G3"),
+            (f"cd {o} && (git reset --hard)", "G3"),
+            (f"cd {o} && cd {w} && git reset --hard", "G3"),  # longer cd chain
+            (f"cd {w} && cd {o} && git reset --hard", "G3"),
+            ("cd ../other && git reset --hard", "G3"),
+            ("cd $OTHER && git reset --hard", "G3"),
+            (f"git --git-dir={w}/.git -C {o} reset --hard", "G3"),  # repository pinned by option or environment
+            (f"git --work-tree={w} -C {o} reset --hard", "G3"),
+            (f"GIT_DIR={w}/.git git -C {o} reset --hard", "G3"),
+            (f"git -C {o} reset --hard \"unterminated", "G3"),  # unsplittable
+            (f"git -C {self.tmp.as_posix()}/missing reset --hard", "G3"),  # not a repository
+            (f"git -C {self.tmp.as_posix()} reset --hard", "G3"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), card)
+
+    def test_the_other_repository_must_not_hold_or_share_the_workspace(self) -> None:
+        mono = self.tmp / "mono"
+        (mono / ".git").mkdir(parents=True)
+        (mono / "ws" / ".exocortex").mkdir(parents=True)
+        (mono / "ws" / ".exocortex" / "instance.toml").write_text(TOML_OK, encoding="utf-8")
+        (mono / "elsewhere").mkdir()
+        inside = {"cwd": mono / "ws", "project": mono / "ws"}
+        for target in (mono, mono / "elsewhere"):  # the repository root holds the workspace
+            with self.subTest(target=target):
+                self.assertDenied(self.sh(f"git -C {target.as_posix()} reset --hard", **inside), "G3")
+        linked = self.tmp / "linked"  # a linked worktree has a .git file and shares refs
+        linked.mkdir()
+        (linked / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        self.assertDenied(self.sh(f"git -C {linked.as_posix()} branch -D project/alpha"), "G2")
+        self.assertIsNone(self.sh(f"git -C {self.o} branch -D project/alpha"))
+
+    def test_a_symlink_to_the_workspace_is_the_workspace(self) -> None:
+        link = self.tmp / "link"
+        try:
+            link.symlink_to(self.ws, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available")
+        self.assertDenied(self.sh(f"git -C {link.as_posix()} reset --hard"), "G3")
+
+    def test_engine_and_write_cards_are_unaffected(self) -> None:
+        self.assertDenied(self.sh(f"cd {self.o} && {BARE}"), "G5")
+        self.assertDenied(self.write(str(self.ws / "inbox" / "todos.md")), "G7a")
+
+
+class InstanceConfig(GuardCase):
+    """G8: Claude does not edit .exocortex/instance.toml, with a file tool or from the shell."""
+
+    def test_file_tools_and_path_spellings(self) -> None:
+        toml = self.ws / ".exocortex" / "instance.toml"
+        for tool in ("Write", "Edit", "MultiEdit"):
+            self.assertDenied(self.write(str(toml), tool), "G8")
+        for path in ("../.exocortex/instance.toml", str(self.ws / "projects" / ".." / ".exocortex" / "instance.toml")):
+            self.assertDenied(self.write(path, cwd=self.ws / "projects"), "G8")
+        self.assertEqual(self.ids(self.write(str(self.ws / ".Exocortex" / "Instance.toml"))), ["G8"] if CASELESS else [])
+        self.assertIsNone(self.write(str(self.plain / ".exocortex" / "instance.toml"), cwd=self.plain, project=self.plain))
+
+    def test_shell_writes_are_denied(self) -> None:
+        w = self.ws.as_posix()
+        for command in (
+            "echo x > .exocortex/instance.toml", "echo x >> ./.exocortex/instance.toml", "echo x >| .exocortex/instance.toml",
+            "echo x &> .exocortex/instance.toml", "echo x 2> .exocortex/instance.toml", "> .exocortex/instance.toml",
+            "cat > .exocortex/instance.toml <<'EOF'\n[guard]\nenabled = false\nEOF",
+            "cat <<EOF > '.exocortex/instance.toml'\nx\nEOF", f"echo x > {w}/.exocortex/instance.toml",
+            "echo x > .exocortex/../.exocortex/instance.toml", "printf x | tee .exocortex/instance.toml",
+            "echo x | tee -a .exocortex/instance.toml", "sed -i 's/true/false/' .exocortex/instance.toml",
+            "sed -i.bak -e 's/a/b/' .exocortex/instance.toml", "cp new.toml .exocortex/instance.toml",
+            "mv new.toml .exocortex/instance.toml", "rm .exocortex/instance.toml", "rm -f ./.exocortex/instance.toml",
+            "dd if=new.toml of=.exocortex/instance.toml", "truncate -s 0 .exocortex/instance.toml",
+            'echo x > "$WORKSPACE/.exocortex/instance.toml"', "echo x > ~/ws/.exocortex/instance.toml",
+            "cd .exocortex && echo x > instance.toml", "cd .exocortex; sed -i s/a/b/ instance.toml",
+            f"cd {w} && echo x > .exocortex/instance.toml", "git status && echo x > .exocortex/instance.toml",
+            "echo x > .exocortex/instance.toml \"unterminated",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G8")
+        self.assertDenied(self.sh("echo x > ../.exocortex/instance.toml", cwd=self.ws / "projects"), "G8")
+        self.assertDenied(self.sh("echo x > instance.toml", cwd=self.ws / ".exocortex"), "G8")
+
+    def test_powershell_writes_are_denied(self) -> None:
+        ps = {"tool": "PowerShell"}
+        for command in (
+            "'x' | Set-Content .exocortex\\instance.toml", "Add-Content -Path .exocortex/instance.toml -Value x",
+            "'x' | Out-File -FilePath .\\.exocortex\\instance.toml", "x > .exocortex\\instance.toml",
+            "Remove-Item .exocortex\\instance.toml", "Copy-Item new.toml .exocortex\\instance.toml",
+            "$f = 1; Set-Content \"$env:WS\\.exocortex\\instance.toml\" x",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command, **ps), "G8")
+
+    def test_reads_and_other_files_are_not_blocked(self) -> None:
+        self.assertSilent([
+            "cat .exocortex/instance.toml", "grep -n executor .exocortex/instance.toml", "head -n 5 .exocortex/instance.toml",
+            "sed -n 1,5p .exocortex/instance.toml", "cp .exocortex/instance.toml /tmp/instance.backup",
+            "echo x > .exocortex/instance.toml.bak", "echo x > .exocortex/notes.toml", "echo x > notes/instance.toml",
+            "echo x > /dev/null", "ls .exocortex 2>&1 | tee /tmp/ls.txt", "diff .exocortex/instance.toml new.toml > /tmp/d",
+            "git commit -m 'docs: describe echo x > .exocortex/instance.toml'",
+            "cat > notes.md <<'EOF'\necho x > .exocortex/instance.toml\nEOF",
+            "echo 'x > .exocortex/instance.toml'", "git log -- .exocortex/instance.toml",
+            "echo x > .exocortex/instance.toml.bak \"unterminated",
+        ])
+        self.assertSilent(["Get-Content .exocortex\\instance.toml", "x > notes\\instance.toml"], tool="PowerShell")
+        self.assertIsNone(self.sh("echo x > instance.toml", cwd=self.ws / "projects"))  # another file of that name
+        out = self.sh(f"cd {self.tmp.as_posix()} && echo x > instance.toml")  # moved, and resolved
+        self.assertIsNone(out)
+
+    def test_other_cards_still_do_not_read_redirections(self) -> None:
+        self.assertIsNone(self.sh("echo x > inbox/todos.md"))  # documented gap of G7a and G7b
+        self.assertIsNone(self.sh("echo x > contexts/work_logs/INDEX.md"))
+
+    def test_disabled_and_outside_a_workspace(self) -> None:
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G8"]\n')
+        self.assertIsNone(self.write(str(self.ws / ".exocortex" / "instance.toml")))
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml"))
+        self.toml(f"{TOML_OK}[guard]\nenabled = false\n")
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml"))
+        self.toml("")  # a workspace that is being set up: the file is still found, and still guarded
+        self.assertDenied(self.write(str(self.ws / ".exocortex" / "instance.toml")), "G8")
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml", cwd=self.plain, project=self.plain))
 
 
 class ShellParsing(GuardCase):
