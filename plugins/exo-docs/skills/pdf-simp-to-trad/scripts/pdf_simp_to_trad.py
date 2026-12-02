@@ -445,7 +445,7 @@ def collect_fonts(doc: pymupdf.Document) -> list[FontJob]:
             continue
         if "/Subtype /Type0" not in obj or "/ToUnicode" not in obj:
             continue
-        base = re.search(r"/BaseFont\s*/([\w+\-.]+)", obj)
+        base = re.search(r"/BaseFont\s*/([^\s/<>\[\]()]+)", obj)
         desc = re.search(r"/DescendantFonts\s*\[\s*(\d+) 0 R", obj)
         tu = re.search(r"/ToUnicode\s*(\d+) 0 R", obj)
         if not (base and desc and tu):
@@ -457,7 +457,9 @@ def collect_fonts(doc: pymupdf.Document) -> list[FontJob]:
         ff = re.search(r"/FontFile2\s*(\d+) 0 R", doc.xref_object(int(fd.group(1)), compressed=False))
         if not ff:
             continue  # FontFile / FontFile3（Type1 / CFF）不在本工具範圍
-        jobs.append(FontJob(base.group(1).split("+")[-1], int(ff.group(1)), int(tu.group(1))))
+        # 名稱裡的空格在 PDF 內寫成 #20；先還原再去掉子集前綴，顯示與字型風格判斷才看得到全名。
+        name = re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), base.group(1))
+        jobs.append(FontJob(name.split("+")[-1], int(ff.group(1)), int(tu.group(1))))
     return jobs
 
 
@@ -501,7 +503,7 @@ def swap_glyphs(doc: pymupdf.Document, job: FontJob, donor: Donor) -> dict[int, 
     return changes
 
 
-def verify(src: Path, dst: Path, jobs: list[FontJob], donors: dict[str, Donor],
+def verify(src: Path, dst: Path, jobs: list[FontJob], donors: dict[int, Donor],
            report_dir: Path | None) -> bool:
     """三道驗收：換過的字形對母本 IoU、文字層逐字對照、逐頁像素 diff 確認沒有連帶位移。"""
     a, b = pymupdf.open(src), pymupdf.open(dst)
@@ -510,9 +512,9 @@ def verify(src: Path, dst: Path, jobs: list[FontJob], donors: dict[str, Donor],
     print("\n驗收 A — 換過的字形 vs 母本字形")
     worst = []
     for job in jobs:
-        if job.base not in donors:
+        if job.fontfile_xref not in donors:
             continue
-        donor = donors[job.base]
+        donor = donors[job.fontfile_xref]
         emb = TTFont(io.BytesIO(b.xref_stream(job.fontfile_xref)))
         upem, order, egs = emb["head"].unitsPerEm, emb.getGlyphOrder(), emb.getGlyphSet()
         dgs, dcm = donor.font.getGlyphSet(), donor.cmap
@@ -671,19 +673,20 @@ def main() -> int:
         ap.error("輸出路徑就是原檔；本工具不覆蓋原檔，請用 -o 指定另一個檔名")
     CACHE = Path(args.font_cache).expanduser()
     print(f"\n解析 donor 字型（用不需轉換的字當比對基準）")
-    donors: dict[str, Donor] = {}
+    # 母本以字型檔 xref 為鍵：不同字型可以同名（或去掉子集前綴後同名），名稱只用於顯示與 --accept-substitute 比對
+    donors: dict[int, Donor] = {}
     blocked: list[str] = []
     for job in jobs:
         if not job.convert:
             continue
         emb = TTFont(io.BytesIO(doc.xref_stream(job.fontfile_xref)))
         donor = pick_donor(job.base, emb, emb.getGlyphOrder(), job.cmap, job.convert)
-        donors[job.base] = donor
+        donors[job.fontfile_xref] = donor
         accepted = job.base in args.accept_substitute or "ALL" in args.accept_substitute
         low = donor.score < args.min_donor_iou
         flag = "  ✗ 低於門檻" if low and not accepted else ("  ⚠ 已授權接受替代字型" if low else "")
         print(f"  [{job.base}] → {donor.label}（相似度 {donor.score:.3f}）{flag}")
-        if low and not accepted:
+        if low and not accepted and job.base not in blocked:
             blocked.append(job.base)
 
     if blocked:
@@ -696,9 +699,9 @@ def main() -> int:
 
     print("\n置換字形")
     for job in jobs:
-        if job.base not in donors:
+        if job.fontfile_xref not in donors:
             continue
-        changed = swap_glyphs(doc, job, donors[job.base])
+        changed = swap_glyphs(doc, job, donors[job.fontfile_xref])
         print(f"  [{job.base}] {len(changed)} 個字形已置換")
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out, garbage=0, deflate=True, clean=False)

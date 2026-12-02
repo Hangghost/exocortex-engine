@@ -159,6 +159,47 @@ class WithDependencies(unittest.TestCase):
         with pymupdf.open(out) as converted:
             self.assertEqual(converted[0].get_text().strip(), "簡體字")
 
+    def test_two_embedded_fonts_with_spaced_names_each_keep_their_own_donor(self):
+        import pymupdf
+
+        shapes_a = {"简": (100, 100, 500, 700), "体": (300, 0, 900, 400)}
+        shapes_b = {"们": (150, 50, 450, 650), "字": (200, 200, 800, 600)}
+        target = {"簡": (100, 500, 900, 800), "體": (600, 100, 800, 800), "們": (500, 100, 900, 700)}
+        everything = {**shapes_a, **shapes_b, **target}
+        # PDF writes the spaces of "Sample Sans Light" as #20; both names start with the same word.
+        for file, family, shapes in (("a.ttf", "Sample Sans Light", shapes_a), ("b.ttf", "Sample Sans Bold", shapes_b)):
+            font = square_font(shapes)
+            font["name"].setName(family, 1, 3, 1, 0x409)
+            font["name"].setName(family, 4, 3, 1, 0x409)
+            font["name"].setName(family.replace(" ", ""), 6, 3, 1, 0x409)
+            font.save(self.dir / file)
+        pdf = self.dir / "in.pdf"
+        doc = pymupdf.open()
+        page = doc.new_page(width=420, height=300)
+        page.insert_text((40, 60), "简体", fontsize=20, fontname="F0", fontfile=str(self.dir / "a.ttf"))
+        page.insert_text((40, 100), "们字", fontsize=20, fontname="F1", fontfile=str(self.dir / "b.ttf"))
+        doc.save(pdf)
+        with pymupdf.open(pdf) as src:
+            names = [job.base for job in tool.collect_fonts(src)]
+        self.assertEqual(sorted(names), ["Sample Sans Bold Regular", "Sample Sans Light Regular"])
+
+        out_text = io.StringIO()
+        out = self.dir / "out.pdf"
+
+        # Each font gets a donor holding only the glyphs that font needs, so a donor that is
+        # shared or overwritten by name lacks the other font's traditional characters.
+        def per_font_donor(_base, needed):
+            return [("synthetic", square_font({ch: everything[ch] for ch in needed if ch in everything}))]
+
+        with mock.patch.object(tool, "donor_candidates", per_font_donor), \
+             mock.patch.object(sys, "argv", ["pdf_simp_to_trad.py", str(pdf), "-o", str(out),
+                                             "--font-cache", str(self.dir / "cache")]), \
+             contextlib.redirect_stdout(out_text), contextlib.redirect_stderr(out_text):
+            code = tool.main()
+        self.assertEqual(code, 0, out_text.getvalue())
+        with pymupdf.open(out) as converted:
+            self.assertEqual(converted[0].get_text().split(), ["簡體", "們字"])
+
     def test_refuses_to_write_over_the_input_or_without_a_font_cache(self):
         embedded = self.dir / "sample.ttf"
         square_font({"简": (100, 100, 500, 700)}).save(embedded)
