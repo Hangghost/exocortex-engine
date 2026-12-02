@@ -59,14 +59,13 @@ A decision with a default is never taken silently when nobody can answer:
 | 4 | board | `project board` | the section shows the error's first line |
 | 5 | todos | `todo list --json`: `exists`, `count`; open entries with `due <= today`; first 3 | module missing, refused, or `exists == false`: one line, never "no todos" |
 | 6 | open items | `next_items show <name> --json` for each survey project: `count`, `any_failed`, `sources` | module missing: one line; a failing project: one line |
-| 7 | health | `findings[]`, `audit.rules` | `rules == 0`: "no rules registered" |
+| 7 | health | `findings[]`, `audit.engine_rules`, `audit.workspace_rules`, `audit.workspace` | workspace rules failed to load: a separate warning line with the error's first line |
 | 8 | digest | — | over 40 lines: first 3 items per section plus "N more" |
 | 9 | questions | attended only | commit via `/exo:content commit`; `day sync` only when main is behind and the tree is clean |
 
 - **Order**: state → unlanded past days → health → board → todos → open items → suggested
   next steps. Empty sections are left out entirely; the state section always has main's line.
-  "No rules registered" and "rules ran, nothing found" look different, and the digest never
-  says "no findings".
+  The digest never says "no findings"; it always has the audit line (below).
 - **Open items**: one line per project with `count > 0` or `any_failed`:
   "`<name>`: N open, `/exo:next <name>` to expand", plus "(some sources failed)" when
   `any_failed`. A smaller number is never shown in place of a failure.
@@ -78,10 +77,19 @@ A decision with a default is never taken silently when nobody can answer:
   whole section. Both can exit 1, so the exit code alone does not tell them apart. The todos
   section works the same way and tells "no `inbox/todos.md` yet" from "nothing open" by
   `exists`.
-- **Findings**: a finding whose `subject` is already shown (an unlanded past branch) is not
-  repeated. A `suggest` is printed; one with `mutates: true` is marked as a write and is
-  **never run**. Whether rules exist is read from `audit.rules`, not from an empty
-  `findings`: `survey`'s built-in `content-branch-remote-only` is not a rule.
+- **Findings**: only a finding that restates a fact step 2 already showed is not repeated:
+  `content-branch-remote-only` for a branch listed there. Any other finding on the same
+  branch (`branch-unpushed`: a failed push; `branch-diverged`) is a different fact and is
+  still listed. A `suggest` is printed; one with `mutates: true` is marked as a write and is
+  **never run**.
+- **Audit line**: always shown, with the engine and workspace rule counts apart and K the
+  number of rule hits (`findings[]` without `survey`'s built-in `content-branch-remote-only`
+  and `workspace-audit-load`). By `audit.workspace.state`: `loaded` "audit: engine N rules +
+  workspace M rules, K hits"; `absent` "audit: engine N rules, K hits" (no "workspace 0");
+  `failed` the same line plus its own line "⚠️ workspace audit rules failed to load:
+  <first line of `error`>" (the `workspace-audit-load` finding is not listed again);
+  `disabled` (`--no-workspace-audit`, which onboard does not pass) "engine N rules (workspace
+  rules not checked), K hits". The rule count is not read from `audit.rules`, the sum.
 - **Suggested next steps** are commands only, never run.
 - **Persona**: not shown. The plugin's SessionStart hook ([exo-persona.md](exo-persona.md))
   already warns at the start of the session; onboard does no detection of its own.
