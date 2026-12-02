@@ -170,9 +170,16 @@ def recent_worklogs(ctx: Ctx, name: str, limit: int = 3) -> list[str]:
     for p in on_main:
         seen[p] = short_ref(ctx.main)
     for rev in content_refs(ctx):
+        tip = ctx.git.rev(rev)
+        base = ctx.git.merge_base(main_tip, tip) if main_tip and tip else None
+        # A content branch carries main's files too, and may hold older copies of them once
+        # main moved on: name it only for what it changed since it left main (else read main).
+        changed = set(ctx.git.changed_paths(base, tip)) if base and tip else None
         for path in worklogs(ctx, rev, name):
-            # A content branch carries main's files too; name it only for what main lacks or has older.
-            if path not in on_main or ctx.git.read_bytes(rev, path) != ctx.git.read_bytes(ctx.main, path):
+            if changed is None:  # no common ancestor with main: nothing to tell its own work apart
+                if path not in on_main:
+                    seen[path] = short_ref(rev)
+            elif path in changed:
                 seen[path] = short_ref(rev)
     paths = sorted(seen, key=lambda p: p.rsplit("/", 1)[-1], reverse=True)[:limit]
     return [f"{seen[p]}:{p}" for p in paths]

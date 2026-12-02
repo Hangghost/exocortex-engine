@@ -208,6 +208,44 @@ class UpdateTests(WorkspaceCase):
         self.assertEqual(self.cli("load", "nope").returncode, 1)
 
 
+class RecentWorklogsTests(WorkspaceCase):
+    """``load`` lists the newest work_logs: main's copy unless a content branch changed that file."""
+
+    @staticmethod
+    def _log(day: str, body: str) -> tuple[str, str]:
+        text = f"---\nl0: log\ndate: {day}\nproject: alpha\n---\n\n{body}\n"
+        return f"contexts/work_logs/{day}_alpha_update.md", text
+
+    def _commit(self, day: str, body: str) -> str:
+        path, text = self._log(day, body)
+        self.write(path, text)
+        self.git("add", path)
+        self.git("commit", "-q", "-m", f"{day} {body}")
+        return path
+
+    def _listed(self) -> list[str]:
+        code, ld = self.cli_json("load", "alpha")
+        self.assertEqual(code, 0)
+        return ld["worklogs"]
+
+    def test_stale_copy_on_an_early_content_branch_does_not_win(self):
+        old = self._commit("2026-03-02", "first version")
+        self.git("branch", "content/2026-03-03")  # forks now; never touches the file
+        self._commit("2026-03-02", "main has the newer version")
+        got = self._listed()
+        self.assertEqual(got, [f"main:{old}"])
+        self.assertIn("newer version", self.show("main", old))
+
+    def test_content_branch_still_named_for_what_it_added_or_changed(self):
+        kept = self._commit("2026-03-02", "on main")
+        edited = self._commit("2026-03-04", "on main, before the fork")
+        self.git("switch", "-q", "-c", "content/2026-03-05")
+        added = self._commit("2026-03-05", "only on the branch")
+        self._commit("2026-03-04", "the branch edits it")
+        self.git("switch", "-q", "main")
+        self.assertEqual(self._listed(), [f"content/2026-03-05:{added}", f"content/2026-03-05:{edited}", f"main:{kept}"])
+
+
 class BoardTests(WorkspaceCase):
     def test_board(self):
         code, b = self.cli_json("board")
