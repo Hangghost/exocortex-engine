@@ -92,6 +92,21 @@ class StatusTests(ContentCase):
         p = self.ok("status")
         self.assertIn("already committed, waiting to land", p.stdout)
 
+    def test_unchanged_content_branch_holds_nothing_waiting(self):
+        """A content branch that never changed a file since it left main has nothing to
+        land: it must not turn every path of its tree into a "waiting" one. Here the
+        working tree holds a file equal to the branch's older copy (main moved on)."""
+        old = self.read_bytes(OLD_SURVEY).decode("utf-8")
+        self.git("branch", "content/2026-03-02")  # left main now, never changed a file
+        self.write(OLD_SURVEY, doc("main moved on", "2026-01-05"))
+        self.git("commit", "-q", "-am", "main edits the survey")
+        self.write(OLD_SURVEY, old)  # the working tree is back at the branch's copy
+        code, st = self.cjson("status")
+        self.assertEqual(code, 0, st)
+        self.assertEqual(st["waiting"], {})
+        by = {t["branch"]: t for t in st["targets"]}
+        self.assertEqual(by[CREF]["writes"], [OLD_SURVEY])
+
 
 class CommitTests(ContentCase):
     def test_commit_writes_branches_and_leaves_worktree(self):
