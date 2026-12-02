@@ -163,6 +163,96 @@ class Round2Cards(GuardCase):
         ])
 
 
+class Scope(GuardCase):
+    """A git command is not judged only when its absolute -C (or a leading `cd <absolute> &&`)
+    provably points at another plain repository; everything else is judged as before."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.other = self.tmp / "other"
+        (self.other / ".git").mkdir(parents=True)
+        (self.other / "sub").mkdir()
+        self.o = self.other.as_posix()
+        self.w = self.ws.as_posix()
+
+    def test_absolute_dash_c_outside_the_workspace_is_not_judged(self) -> None:
+        o = self.o
+        self.assertSilent([
+            f"git -C {o} reset --hard", f"git -C {o}/sub clean -fd", f"git -C {o} push --force origin main",
+            f"git -C {o} checkout project/alpha", f"git -C {o} stash drop", f"git -C {o} -c core.pager=cat reset --hard",
+            f"git -C {o} -C sub reset --hard", f"git -C '{o}' reset --hard", f"echo ok && git -C {o} reset --hard",
+            f"git -C {o} reset --hard | cat", f"x=$(git -C {o} reset --hard)",
+        ])
+
+    def test_leading_cd_chain_outside_the_workspace_is_not_judged(self) -> None:
+        o = self.o
+        self.assertSilent([
+            f"cd {o} && git reset --hard", f"cd '{o}' && git status && git reset --hard", f"cd {o}/sub && git push -f",
+            f"cd {o} && git -C sub reset --hard", f"cd {o} && git reset --hard 2>/dev/null",
+        ])
+        self.assertSilent([f"cd {o} && git reset --hard"], cwd=self.ws / "projects")
+
+    def test_everything_else_is_judged_as_before(self) -> None:
+        o, w = self.o, self.w
+        for command, card in [
+            (f"git -C {w} reset --hard", "G3"),  # inside the workspace
+            (f"git -C {w}/projects reset --hard", "G3"),
+            (f"git -C {w}/../workspace reset --hard", "G3"),
+            ("git -C ../other reset --hard", "G3"),  # relative
+            ("git -C other reset --hard", "G3"),
+            ("git -C $OTHER reset --hard", "G3"),  # variable, ~, substitution
+            ("git -C ~/other reset --hard", "G3"),
+            (f"git -C $(echo {o}) reset --hard", "G3"),
+            (f"cd {o} && git -C ../workspace reset --hard", "G3"),  # lands back in the workspace
+            (f"git -C {o} status && git reset --hard", "G3"),  # only the segment aimed elsewhere is spared
+            (f"cd {o}; git reset --hard", "G3"),  # not an && chain: cd may fail
+            (f"cd {o}\ngit reset --hard", "G3"),
+            (f"cd {o} || git reset --hard", "G3"),
+            (f"cd {o} && git status; git reset --hard", "G3"),
+            (f"cd {o} && (git reset --hard)", "G3"),
+            (f"cd {o} && cd {w} && git reset --hard", "G3"),  # longer cd chain
+            (f"cd {w} && cd {o} && git reset --hard", "G3"),
+            ("cd ../other && git reset --hard", "G3"),
+            ("cd $OTHER && git reset --hard", "G3"),
+            (f"git --git-dir={w}/.git -C {o} reset --hard", "G3"),  # repository pinned by option or environment
+            (f"git --work-tree={w} -C {o} reset --hard", "G3"),
+            (f"GIT_DIR={w}/.git git -C {o} reset --hard", "G3"),
+            (f"git -C {o} reset --hard \"unterminated", "G3"),  # unsplittable
+            (f"git -C {self.tmp.as_posix()}/missing reset --hard", "G3"),  # not a repository
+            (f"git -C {self.tmp.as_posix()} reset --hard", "G3"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), card)
+
+    def test_the_other_repository_must_not_hold_or_share_the_workspace(self) -> None:
+        mono = self.tmp / "mono"
+        (mono / ".git").mkdir(parents=True)
+        (mono / "ws" / ".exocortex").mkdir(parents=True)
+        (mono / "ws" / ".exocortex" / "instance.toml").write_text(TOML_OK, encoding="utf-8")
+        (mono / "elsewhere").mkdir()
+        inside = {"cwd": mono / "ws", "project": mono / "ws"}
+        for target in (mono, mono / "elsewhere"):  # the repository root holds the workspace
+            with self.subTest(target=target):
+                self.assertDenied(self.sh(f"git -C {target.as_posix()} reset --hard", **inside), "G3")
+        linked = self.tmp / "linked"  # a linked worktree has a .git file and shares refs
+        linked.mkdir()
+        (linked / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        self.assertDenied(self.sh(f"git -C {linked.as_posix()} branch -D project/alpha"), "G2")
+        self.assertIsNone(self.sh(f"git -C {self.o} branch -D project/alpha"))
+
+    def test_a_symlink_to_the_workspace_is_the_workspace(self) -> None:
+        link = self.tmp / "link"
+        try:
+            link.symlink_to(self.ws, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available")
+        self.assertDenied(self.sh(f"git -C {link.as_posix()} reset --hard"), "G3")
+
+    def test_engine_and_write_cards_are_unaffected(self) -> None:
+        self.assertDenied(self.sh(f"cd {self.o} && {BARE}"), "G5")
+        self.assertDenied(self.write(str(self.ws / "inbox" / "todos.md")), "G7a")
+
+
 class ShellParsing(GuardCase):
     def test_trigger_words_inside_text_do_not_hit(self) -> None:
         body = "git reset --hard\ngit push -f\nit's git stash\npython -m exocortex_engine.day push\n"

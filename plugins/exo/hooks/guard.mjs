@@ -317,11 +317,18 @@ const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--na
 
 function gitCall(words) {
   let k = 0;
-  while (k < words.length && words[k].value.startsWith("-")) k += GIT_VALUE_OPTIONS.has(words[k].value) ? 2 : 1;
+  const dirs = [];
+  let pinned = false;
+  while (k < words.length && words[k].value.startsWith("-")) {
+    const v = words[k].value;
+    if (v === "-C") dirs.push(words[k + 1]?.value ?? "");
+    if (/^--(git-dir|work-tree)(=|$)/.test(v)) pinned = true;
+    k += GIT_VALUE_OPTIONS.has(v) ? 2 : 1;
+  }
   if (k >= words.length) return null;
   const args = words.slice(k + 1).map((w) => w.value);
   if (args.includes("-h") || args.includes("--help")) return null;
-  return { subject: words[k].value, args };
+  return { subject: words[k].value, args, dirs, pinned };
 }
 
 // The engine module an interpreter segment runs: { subject, rest }, or null.
@@ -527,6 +534,74 @@ function bareInterpreter(call, run, ctx) {
   return correctCommand(call.subject, call.rest, ctx);
 }
 
+// ---- where a git command acts -----------------------------------------------
+
+const CD_PROGRAMS = new Set(["cd", "pushd", "popd", "chdir", "set-location", "sl"]);
+const changesDirectory = (segments, ps) => segments.some((words) => CD_PROGRAMS.has(programOf(words, ps)?.name));
+
+// Only a path spelled out in full is resolved; a variable, `~` or a drive-less path is not.
+const absolute = (v) =>
+  (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(v) : v.startsWith("/")) && !VARIABLE.test(v);
+
+const within = (outer, inner) => {
+  const rel = path.relative(fold(outer), fold(inner));
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+};
+const realTree = (dir) => path.dirname(realDir(path.join(dir, "x")));
+
+// The root of the repository holding `dir`, and whether its `.git` is a directory (a linked
+// worktree or submodule has a file and shares refs with another repository).
+function repositoryOf(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    try {
+      return { root: d, plain: fs.statSync(path.join(d, ".git")).isDirectory() };
+    } catch {
+      // not here: look one level up
+    }
+    if (path.dirname(d) === d) return null;
+  }
+}
+
+// True only when `dir` is in a plain repository that neither is nor contains the workspace.
+function leavesWorkspace(dir, workspace) {
+  const target = realTree(dir);
+  const home = realTree(workspace);
+  if (within(home, target)) return false;
+  const repository = repositoryOf(target);
+  return Boolean(repository?.plain) && !within(repository.root, home);
+}
+
+// The directory a git segment acts in, from its -C values (the first must be absolute) or the
+// directory the command was moved to; null when that cannot be told.
+function gitDirectory({ dirs, pinned }, base) {
+  if (pinned || (!dirs.length && !base)) return null;
+  let dir = base ?? null;
+  for (const d of dirs) {
+    if (VARIABLE.test(d) || d.startsWith("~")) return null;
+    if (dir === null && !absolute(d)) return null;
+    dir = dir === null ? d : path.resolve(dir, d);
+  }
+  return dir;
+}
+
+// `cd <absolute> && <rest>` -> { dir, rest } when the command starts that way, else null. Only
+// an `&&` chain: after `;`, a newline or `||` the rest would run in the old directory if `cd` failed.
+function leadingCd(command, ps) {
+  for (let at = command.indexOf("&&"); at >= 0; at = command.indexOf("&&", at + 2)) {
+    let head;
+    try {
+      head = splitCommand(command.slice(0, at), ps);
+    } catch {
+      continue; // that && sits inside a quote
+    }
+    if (head.length !== 1 || head[0].length !== 2 || head[0][0].value !== "cd") continue;
+    const rest = command.slice(at + 2);
+    const chained = !/[;|&\n()`]/.test(rest.replaceAll("&&", " "));
+    return chained && absolute(head[0][1].value) ? { dir: head[0][1].value, rest } : null;
+  }
+  return null;
+}
+
 // Conditions beyond a card's `program` and `pattern`, keyed by card id. A check returns false
 // (no hit), true, or a string appended to the card's message.
 const CHECKS = {
@@ -558,21 +633,37 @@ function loadCards() {
   });
 }
 
-function judgeShell(command, cards, ctx, hit) {
-  let segments;
-  let parsed = true;
+function parseShell(command, ps) {
   try {
-    segments = splitCommand(command, ctx.ps);
+    return { segments: splitCommand(command, ps), parsed: true };
   } catch {
-    segments = roughSegments(command);
-    parsed = false;
+    return { segments: roughSegments(command), parsed: false };
   }
+}
+
+function judgeShell(command, cards, ctx, hit) {
+  const whole = parseShell(command, ctx.ps);
+  const lead = whole.parsed ? leadingCd(command, ctx.ps) : null;
+  const chain = lead && parseShell(lead.rest, ctx.ps);
+  if (chain?.parsed && !changesDirectory(chain.segments, ctx.ps)) {
+    judgeSegments(chain, cards, { ...ctx, base: lead.dir }, hit);
+  } else {
+    judgeSegments(whole, cards, ctx, hit);
+  }
+}
+
+function judgeSegments({ segments, parsed }, cards, ctx, hit) {
   for (const words of segments) {
     const run = programOf(words, ctx.ps);
     if (!run) continue;
     let call = null;
-    if (run.name === "git") call = gitCall(run.args);
-    else if (parsed) call = engineCall(run);
+    if (run.name === "git") {
+      call = gitCall(run.args);
+      // A command aimed at a repository elsewhere is not about this workspace.
+      const pinned = words.some((w) => /^GIT_(DIR|WORK_TREE|COMMON_DIR)=/.test(w.value));
+      const dir = call && parsed && !pinned ? gitDirectory(call, ctx.base) : null;
+      if (dir && leavesWorkspace(dir, ctx.workspace)) continue;
+    } else if (parsed) call = engineCall(run);
     if (!call) continue;
     for (const card of cards) {
       if (card.tool !== "shell" || !card.programRe.test(run.name) || !card.re.test(call.subject)) continue;
