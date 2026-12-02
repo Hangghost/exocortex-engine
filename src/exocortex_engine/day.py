@@ -371,7 +371,7 @@ def cmd_survey(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
     out.say(f"projects: {len(data['projects'])}")
     for p in data["projects"]:
         pr, ms = p["progress"], p["milestone"]
-        line = f"- {p['name']}: progress {pr['commits_since_project_md']} commit(s)"
+        line = f"- {p['name']}: progress {pr['commits_since_update']} commit(s)"
         line += f", {pr['uncommitted']} uncommitted" if pr["uncommitted"] else ""
         line += f"; ahead {ms['ahead']}"
         if ms["recommend"]:

@@ -159,6 +159,8 @@ def pending_content(ctx: Ctx) -> dict[str, tuple[str, str]]:
         if tip is None or base is None:
             continue
         changed = ctx.git.changed_paths(base, tip)
+        if not changed:  # entries() of an empty path list would be the whole tree
+            continue
         for path, (_mode, sha) in ctx.git.entries(tip, changed).items():
             result[path] = (short_ref(ref), sha)
     return result
