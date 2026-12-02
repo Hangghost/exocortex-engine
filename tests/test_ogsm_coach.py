@@ -77,6 +77,16 @@ class ShippedFiles(unittest.TestCase):
         self.assertEqual(reported, scripted)
 
 
+class SkillInstructions(unittest.TestCase):
+    def test_a_missing_interpreter_skips_only_the_structure_check(self):
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        section = text.split("## 結構檢查腳本", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("未跑結構檢查", section)
+        self.assertIn("其餘照做", section)
+        self.assertIn("不要猜路徑", section)
+        self.assertNotIn("**停下**", section)
+
+
 class Rules(unittest.TestCase):
     def test_minimal_table_is_clean(self):
         self.assertEqual(found(table()), set())
