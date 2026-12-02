@@ -5,7 +5,7 @@ argument-hint: "[--unattended]"
 
 # /exo:onboard
 
-需要的引擎版本：`0.6.0`
+需要的引擎版本：`0.6.1`
 
 引數：`$ARGUMENTS`
 
