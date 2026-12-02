@@ -30,7 +30,7 @@ argument-hint: "[--unattended]"
 
 ## 2. 昨日未收尾
 
-`content_branches[]` 中 `past == true` 且 `landed == false` 者（CLI 已排成最舊在前）：每條一行「`<date>`：<commits> 個 commit 未落地（<location>）」。`location: remote` 的附上「只在遠端，`land content` 前要先取回」；這些分支在第 7 步不再重複列。有任何一條就在建議下一步列 `/exo:eod`。
+`content_branches[]` 中 `past == true` 且 `landed == false` 者（CLI 已排成最舊在前）：每條一行「`<date>`：<commits> 個 commit 未落地（<location>）」。`location: remote` 的附上「只在遠端，`land content` 前要先取回」；這一步呈現的只有「未落地」與「只在遠端」兩件事，第 7 步只略過重述同一件事的 finding（見第 7 步），推送失敗或分歧照列。有任何一條就在建議下一步列 `/exo:eod`。
 
 ## 3. 狀態：dirty 與 main
 
@@ -64,7 +64,7 @@ argument-hint: "[--unattended]"
 
 ## 7. 健康檢查
 
-- `findings[]` 中 `subject` 已在第 2 步呈現過的（例如 `content-branch-remote-only` 指向的昨日分支）不重複列；其餘每條一行「[<severity>] <message>」，有 `suggest` 時附「建議：`<command>`」，`mutates == true` 的加註「（會寫入，請自行執行）」。**一律只印出，絕不自動執行。**
+- 去重只略過「同一種事實」：`rule` 恰為 `content-branch-remote-only` 且 `subject` 已在第 2 步呈現過的 finding（它只是在重述第 2 步的「只在遠端」）不重複列。同一個分支的其他 finding（例如 `branch-unpushed` 推送失敗、`branch-diverged` 與遠端分歧）是另一件事，第 2 步沒講過，照列。其餘每條一行「[<severity>] <message>」，有 `suggest` 時附「建議：`<command>`」，`mutates == true` 的加註「（會寫入，請自行執行）」。**一律只印出，絕不自動執行。**
 - 判「有沒有稽核規則」只看 `audit.rules`，不看 `findings` 是否為空（survey 內建的 finding 不算規則）：
   - `audit.rules == 0`：一行「稽核：未註冊規則」。
   - `audit.rules > 0` 且沒有規則命中：一行「稽核：<rules> 條規則，0 命中」。

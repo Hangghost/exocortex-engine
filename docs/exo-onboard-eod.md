@@ -78,8 +78,10 @@ A decision with a default is never taken silently when nobody can answer:
   whole section. Both can exit 1, so the exit code alone does not tell them apart. The todos
   section works the same way and tells "no `inbox/todos.md` yet" from "nothing open" by
   `exists`.
-- **Findings**: a finding whose `subject` is already shown (an unlanded past branch) is not
-  repeated. A `suggest` is printed; one with `mutates: true` is marked as a write and is
+- **Findings**: only a finding that restates a fact step 2 already showed is not repeated:
+  `content-branch-remote-only` for a branch listed there. Any other finding on the same
+  branch (`branch-unpushed`: a failed push; `branch-diverged`) is a different fact and is
+  still listed. A `suggest` is printed; one with `mutates: true` is marked as a write and is
   **never run**. Whether rules exist is read from `audit.rules`, not from an empty
   `findings`: `survey`'s built-in `content-branch-remote-only` is not a rule.
 - **Suggested next steps** are commands only, never run.
