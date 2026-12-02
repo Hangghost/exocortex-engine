@@ -53,8 +53,10 @@ claude plugin install exo-methods@exocortex-engine --config python=<full path to
 claude plugin configure exo-methods@exocortex-engine    # shows the options and which are unset
 ```
 
-A skill that runs a script stops and explains how to set the option when it is unset or the
-file does not exist. It does not guess a path, call a bare `python`, or use `uv run`.
+When the option is unset or the file does not exist, `ogsm-coach` skips only the structure
+check: its output says the check did not run, why, and how to set the option, and the rest
+of the work (drafting, review, revision, cascading, the monthly review) goes on as usual. It
+does not guess a path, call a bare `python`, or use `uv run`.
 
 Loading a skill reports neither case. Observed with Claude Code 2.1.332 on macOS, the plugin
 loaded through `--plugin-dir`: an unset option leaves the placeholder text in the skill as

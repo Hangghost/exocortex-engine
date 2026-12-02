@@ -66,7 +66,7 @@ class LoadTests(WorkspaceAuditCase):
         self.write(".exocortex/audit/helpers.py", "raise RuntimeError('no __init__.py: never imported')\n")
         data = self.survey()
         self.assertEqual((data["audit"], data["findings"]), (self.key("absent"), []))
-        self.assertIn("audit: 7 rule(s) registered\n", self.day_cli().stdout)
+        self.assertIn("audit: 7 engine rule(s)\n", self.day_cli().stdout)
 
     def test_loaded_with_relative_imports_and_a_clean_tree(self):
         init = HEAD + (
@@ -97,7 +97,7 @@ class LoadTests(WorkspaceAuditCase):
             }])
             self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), before)
             self.assertEqual(self.pycache(), [])
-        self.assertIn("audit: 9 rule(s) registered (workspace audit: loaded)", self.day_cli().stdout)
+        self.assertIn("audit: 7 engine + 2 workspace rule(s)\n", self.day_cli().stdout)
 
     def test_found_at_the_workspace_root_from_a_subdirectory(self):
         self.audit_files(package(""))
@@ -120,7 +120,7 @@ class LoadTests(WorkspaceAuditCase):
         self.audit_files("raise RuntimeError('must not run')\n")
         data = self.day_json("--no-workspace-audit")
         self.assertEqual((data["audit"], data["findings"]), (self.key("disabled"), []))
-        self.assertIn("(workspace audit: disabled)", self.day_cli("--no-workspace-audit").stdout)
+        self.assertIn("audit: 7 engine rule(s) (workspace rules not checked)\n", self.day_cli("--no-workspace-audit").stdout)
 
 
 class FailedLoadTests(WorkspaceAuditCase):
@@ -174,7 +174,7 @@ class FailedLoadTests(WorkspaceAuditCase):
         self.audit_files("raise RuntimeError\n")
         p = self.day_cli()
         self.assertEqual((p.returncode, p.stdout.splitlines()[0]), (0, "result: ok"), p.stdout + p.stderr)
-        self.assertIn("audit: 7 rule(s) registered (workspace audit: failed)", p.stdout)
+        self.assertIn("audit: 7 engine rule(s) (workspace rules failed to load)\n", p.stdout)
         self.assertIn("workspace audit not loaded: RuntimeError\n", p.stdout)
         self.assertEqual(self.pycache(), [])
 

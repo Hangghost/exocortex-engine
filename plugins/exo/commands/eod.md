@@ -103,6 +103,6 @@ argument-hint: "[--unattended] [--allow commit,land,push]"
 4. **已跳過專案（無進度）**。
 5. **無人值守而未做**：被跳過的步驟與涉及的專案（update、教訓、milestone）；隔天 `/exo:onboard` 會再呈現。
 6. **待手動處理**：遠端獨有的分支（附取回指令）、分歧、push 失敗、不歸 `/exo:content` 管的路徑、失敗的專案。
-7. **稽核（收尾後量測）**：照 `/exo:onboard` 第 7 步的呈現規則（`audit.rules == 0` 寫「稽核：未註冊規則」；`suggest` 只印出）。
+7. **稽核（收尾後量測）**：照 `/exo:onboard` 第 7 步的呈現規則（稽核行與去重；`suggest` 只印出）。
 
 末行：最終 survey 的 `main.state == "in-sync"`、沒有 `landed == false` 的 content 分支、dry run 沒有 `ahead`／`new`／`diverged`、且「待手動處理」為空時寫「✅ remote 全部最新」；否則寫「⚠️ 還有 <N> 項待處理（見上）」。什麼都沒做（例如第二次跑）時只寫「沒有要收尾的東西」與末行。

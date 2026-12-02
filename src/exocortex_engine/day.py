@@ -377,9 +377,15 @@ def cmd_survey(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
         if ms["recommend"]:
             line += "; milestone recommended: " + "; ".join(ms["reasons"])
         out.say(line)
-    rules, ws = data["audit"]["rules"], data["audit"]["workspace"]["state"]
-    note = "" if ws == "absent" else f" (workspace audit: {ws})"
-    out.say((f"audit: {rules} rule(s) registered" if rules else "audit: no rules registered") + note)
+    au = data["audit"]
+    ws = au["workspace"]["state"]
+    if ws == "loaded":
+        line = f"audit: {au['engine_rules']} engine + {au['workspace_rules']} workspace rule(s)"
+    else:
+        line = f"audit: {au['engine_rules']} engine rule(s)"
+        line += {"failed": " (workspace rules failed to load)",
+                 "disabled": " (workspace rules not checked)"}.get(ws, "")
+    out.say(line)
     for fd in data["findings"]:
         out.say(f"- [{fd['severity']}] {fd['rule']} {fd['subject']['kind']}:{fd['subject']['id']}: {fd['message']}")
 

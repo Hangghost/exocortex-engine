@@ -89,7 +89,7 @@ class SurveyTests(DayCase):
             "rules": 7, "engine_rules": 7, "workspace_rules": 0, "workspace": {"state": "absent", "error": None}}))
         text = self.day("survey")
         self.assertEqual(text.first, "result: ok")
-        self.assertIn("audit: 7 rule(s) registered", text.stdout)
+        self.assertIn("audit: 7 engine rule(s)\n", text.stdout)
 
     def test_survey_writes_nothing(self):
         self.write("contexts/notes/a.md", "---\nl0: a\n---\n")

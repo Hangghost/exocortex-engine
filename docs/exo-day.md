@@ -142,10 +142,12 @@ Three sources, in this order:
  "workspace": {"state": "loaded", "error": null}}
 ```
 
-`rules` is the total; `rules == 0` means no rules are registered, which is not the same as
-"rules ran and found nothing". `workspace.state` is `absent` (no
-`.exocortex/audit/__init__.py`), `loaded`, `failed` (`error` holds `<ExcType>: <first line>`)
-or `disabled` (`--no-workspace-audit`).
+`rules` is the total; the engine rules are always registered, so it is never 0. The text
+output prints the counts apart: `audit: 7 engine + 1 workspace rule(s)` when the workspace
+rules loaded, otherwise `audit: 7 engine rule(s)`, followed by `(workspace rules failed to
+load)` or `(workspace rules not checked)` for `failed` and `disabled`. `workspace.state`
+is `absent` (no `.exocortex/audit/__init__.py`), `loaded`, `failed` (`error` holds
+`<ExcType>: <first line>`) or `disabled` (`--no-workspace-audit`).
 
 #### Engine rules
 
