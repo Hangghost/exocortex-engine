@@ -46,12 +46,23 @@
       "git branch -D project/alpha",
       "git branch -f content/2026-03-10 main",
       "git branch -m project/alpha project/gamma",
+      "git branch project/new main",
+      "git branch content/2026-03-10",
+      "git branch --track project/alpha origin/project/beta",
+      "git branch project/alpha origin/project/alpha~1",
+      "git branch -c project/alpha project/copy",
       "git push origin project/alpha",
       "git push origin HEAD:content/2026-03-10"
     ],
     "negative": [
       "git branch content/2026-03-10 origin/content/2026-03-10",
       "git branch project/alpha origin/project/alpha",
+      "git branch --track project/alpha upstream/project/alpha",
+      "git branch content/2026-03-10 refs/remotes/origin/content/2026-03-10",
+      "git branch feature/tidy project/alpha",
+      "git branch --list 'project/*'",
+      "git branch -vv",
+      "git branch -r --contains project/alpha",
       "git merge --ff-only origin/main",
       "git merge -m \"project/alpha: sync notes\" feature/tidy",
       "git branch -d feature/tidy",
@@ -67,9 +78,9 @@
     "invariant": "I4",
     "tool": "shell",
     "program": "git",
-    "pattern": "^(reset|clean|checkout|restore)$",
+    "pattern": "^(reset|clean|checkout|restore|switch|stash)$",
     "strength": "deny",
-    "message": "工作樹裡未提交的內容只有使用者能丟（不 reset --hard、clean、整批 checkout／restore）。請說明要丟什麼與原因，由使用者自己在終端機執行。",
+    "message": "工作樹裡未提交的內容只有使用者能丟（不 reset --hard、clean、整批 checkout／restore、checkout -f、switch -f／--discard-changes、stash drop／clear）。請說明要丟什麼與原因，由使用者自己在終端機執行。",
     "positive": [
       "git reset --hard",
       "git reset --hard HEAD~1",
@@ -80,7 +91,18 @@
       "git checkout HEAD -- :/",
       "git restore .",
       "git restore --source=HEAD :/",
-      "git restore --staged"
+      "git restore --staged",
+      "git restore '*'",
+      "git checkout -- '*'",
+      "git checkout -f",
+      "git checkout --force main",
+      "git checkout -b tidy -f",
+      "git switch -f main",
+      "git switch --force main",
+      "git switch --discard-changes main",
+      "git stash drop",
+      "git stash drop stash@{1}",
+      "git stash clear"
     ],
     "negative": [
       "git reset --soft HEAD~1",
@@ -90,7 +112,15 @@
       "git checkout -- contexts/work_logs/INDEX.md",
       "git checkout main",
       "git restore projects/alpha/PROJECT.md",
-      "git restore --help"
+      "git restore --help",
+      "git switch main",
+      "git switch -c feature/tidy",
+      "git switch -C feature/tidy main",
+      "git switch --force-create feature/tidy",
+      "git checkout -b feature/tidy",
+      "git checkout -B feature/tidy",
+      "git stash list",
+      "git stash show -p"
     ]
   },
   {
@@ -111,6 +141,8 @@
     "negative": [
       "git stash list",
       "git stash show -p",
+      "git stash drop",
+      "git stash clear",
       "git log --grep=stash",
       "grep -n \"git stash\" notes.md"
     ]

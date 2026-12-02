@@ -410,22 +410,48 @@ const RAW_WRITE_VALUED = {
   push: ["-o", "--push-option", "--repo", "--receive-pack", "--exec"],
 };
 
+// `git branch` options that list, filter or edit settings of existing branches: no creation.
+const BRANCH_READS = [
+  "-l", "--list", "-a", "--all", "-r", "--remotes", "--show-current", "--contains", "--no-contains",
+  "--merged", "--no-merged", "--points-at", "-v", "--verbose", "-u", "--set-upstream-to",
+  "--unset-upstream", "--edit-description",
+];
+
+// `git branch <name> <start>` for a managed <name> is allowed only as the fetch-back that survey
+// suggests: <start> is `<remote>/<name>` (also spelled remotes/… or refs/remotes/…).
+function branchWritesManaged(p) {
+  if (p.has("-f", "-d", "-D", "-m", "-M", "-c", "-C", "--force", "--delete", "--move", "--copy")) {
+    return p.operands.some(namesManaged);
+  }
+  if (p.has(...BRANCH_READS)) return false;
+  const [name, start = "HEAD"] = p.operands;
+  if (name === undefined || !namesManaged(name)) return false;
+  const remote = start.replace(/^(?:refs\/)?remotes\//, "");
+  const slash = remote.indexOf("/");
+  return !(slash > 0 && remote.slice(slash + 1) === name);
+}
+
 function rawWritesManaged({ subject, args }) {
   const p = parseArgs(args, RAW_WRITE_VALUED[subject]);
-  if (subject === "branch" && !p.has("-f", "-d", "-D", "-m", "-M", "--force", "--delete", "--move")) return false;
+  if (subject === "branch") return branchWritesManaged(p);
   const onto = p.flags.get("--onto");
   return [...p.operands, ...(typeof onto === "string" ? [onto] : [])].some(namesManaged);
 }
 
-const WHOLE_TREE = new Set([".", "./", ".\\", ":/"]);
+const WHOLE_TREE = new Set([".", "./", ".\\", ":/", "*", "./*", ".\\*", ":/*"]);
 
 function discardsWorktree({ subject, args }) {
   if (subject === "reset") return parseArgs(args).has("--hard");
+  if (subject === "stash") return args[0] === "drop" || args[0] === "clear";
   if (subject === "clean") {
     const p = parseArgs(args, ["-e", "--exclude"]);
     return p.has("-f", "--force") && !p.has("-n", "--dry-run");
   }
+  if (subject === "switch") {
+    return parseArgs(args, ["-c", "-C", "--create", "--force-create", "--orphan", "--conflict"]).has("-f", "--force", "--discard-changes");
+  }
   const p = parseArgs(args, subject === "restore" ? ["-s", "--source", "--conflict"] : ["-b", "-B", "--orphan", "--conflict"]);
+  if (subject === "checkout" && p.has("-f", "--force")) return true;
   const paths = [...p.operands, ...p.paths];
   if (subject === "restore" && paths.length === 0) return true;
   return paths.some((a) => WHOLE_TREE.has(a));
@@ -507,7 +533,7 @@ const CHECKS = {
   G1: switchesToManaged,
   G2: rawWritesManaged,
   G3: discardsWorktree,
-  G4: ({ args }) => !["list", "show"].includes(args[0]),
+  G4: ({ args }) => !["list", "show", "drop", "clear"].includes(args[0]), // drop and clear are G3
   G5: bareInterpreter,
   G6: forcesPush,
 };

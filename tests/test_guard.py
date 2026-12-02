@@ -132,6 +132,37 @@ class Cards(GuardCase):
                 self.assertEqual(self.ids(self.write(str(self.ws / path))) == ["G7b"], is_contexts_index_path(path))
 
 
+class Round2Cards(GuardCase):
+    def test_stash_drop_and_clear_are_denied_by_g3_alone(self) -> None:
+        for command in ("git stash drop", "git stash clear", "git -C . stash drop stash@{0}"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G3")
+        out = self.sh("git stash pop")  # the other stash forms stay an annotation
+        self.assertEqual((self.ids(out), out.get("permissionDecision")), (["G4"], None))
+
+    def test_forced_switch_and_checkout_in_compound_forms(self) -> None:
+        for command in ("git fetch && git switch -f main", "cd projects && git checkout --force",
+                        "git switch --discard-changes -c tidy", "git checkout -fb tidy"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G3")
+
+    def test_creating_a_managed_branch_needs_the_same_name_from_a_remote(self) -> None:
+        for command in ("git branch project/new main", "git branch project/new", "git branch content/2026-03-10 HEAD~1",
+                        "git branch project/alpha origin/project/beta", "git branch project/alpha project/alpha",
+                        "git branch --track project/alpha origin/content/x", "git -C . branch -q content/x main"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G2")
+        # the commands the audit suggests (any remote name), and the other spellings of the same ref
+        self.assertSilent([
+            f"git branch project/{name} {remote}/project/{name}" for remote in ("origin", "upstream") for name in ("alpha", "x-y")
+        ] + [
+            "git branch content/2026-03-10 origin/content/2026-03-10",
+            "git branch --track project/alpha refs/remotes/origin/project/alpha",
+            "git branch -q project/alpha remotes/origin/project/alpha",
+            "git branch -d feature/tidy", "git branch --show-current", "git branch -a", "git branch --merged main",
+        ])
+
+
 class ShellParsing(GuardCase):
     def test_trigger_words_inside_text_do_not_hit(self) -> None:
         body = "git reset --hard\ngit push -f\nit's git stash\npython -m exocortex_engine.day push\n"
