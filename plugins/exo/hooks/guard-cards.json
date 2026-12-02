@@ -241,5 +241,24 @@
       "contexts/work_logs/old/INDEX.md",
       "projects/INDEX.md"
     ]
+  },
+  {
+    "id": "G8",
+    "name": "instance-config-edit",
+    "invariant": "I2",
+    "tool": "write",
+    "pattern": "^\\.exocortex/instance\\.toml$",
+    "shell": "(^|/)instance\\.toml$",
+    "strength": "deny",
+    "message": "`.exocortex/instance.toml` 是工作區的設定（[executor]、[guard]），不由 Claude 改，用 Write、Edit、shell 重導或 tee 都不行。請說明要改什麼與原因，由使用者自己編輯。",
+    "positive": [
+      ".exocortex/instance.toml"
+    ],
+    "negative": [
+      ".exocortex/instance.toml.bak",
+      ".exocortex/persona.toml",
+      "instance.toml",
+      "projects/alpha/.exocortex/instance.toml"
+    ]
   }
 ]

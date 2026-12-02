@@ -105,13 +105,16 @@ function loadConfig(file) {
 // ---- command splitting ------------------------------------------------------
 
 // Split a command line into segments, one list of words per simple command. Separators are
-// ; && || | & newlines and parentheses (braces too in PowerShell). Heredoc bodies, comments and
-// redirections are dropped; $(...), backticks and <(...) become segments of their own. A word
+// ; && || | & newlines and parentheses (braces too in PowerShell). Heredoc bodies and comments
+// are dropped, redirections are taken out of the words (the targets they write are listed in
+// `segments.redirects`); $(...), backticks and <(...) become segments of their own. A word
 // keeps its unquoted `value` and its source text `raw`. Throws on an unclosed quote or
 // substitution. `ps` switches to PowerShell quoting (backtick escapes, backslash is literal).
 function splitCommand(src, ps) {
   const escape = ps ? "`" : "\\";
   const segments = [];
+  const redirects = []; // targets of > >> >| &> N>, kept apart from the words
+  segments.redirects = redirects;
   const unparsable = () => {
     throw new SyntaxError("command");
   };
@@ -130,8 +133,10 @@ function splitCommand(src, ps) {
     };
     const endWord = () => {
       if (!word) return;
-      if (redirect) redirect = false; // the redirect target is not an argument
-      else words.push({ value: word.value, raw: src.slice(word.start, word.end) });
+      if (redirect) {
+        if (redirect === "write") redirects.push(word.value); // not an argument, but a file written
+        redirect = false;
+      } else words.push({ value: word.value, raw: src.slice(word.start, word.end) });
       word = null;
     };
     const endSegment = () => {
@@ -245,8 +250,9 @@ function splitCommand(src, ps) {
       } else if (c === "<" || c === ">" || (c === "&" && n === ">")) {
         if (word && /^(\d+|\*)$/.test(word.value)) word = null; // the fd of 2>file
         else endWord();
-        i += /^(?:<<<|&>>?|[<>]+[&|]?)/.exec(src.slice(i))[0].length;
-        redirect = true;
+        const op = /^(?:<<<|&>>?|[<>]+[&|]?)/.exec(src.slice(i))[0];
+        i += op.length;
+        redirect = op.includes(">") ? "write" : "read";
       } else if (c === "\n") {
         endSegment();
         i += 1;
@@ -624,7 +630,11 @@ function loadCards() {
     try {
       const text = [card.id, card.invariant, card.message, card.pattern];
       if (!text.every((s) => typeof s === "string" && s) || !["deny", "annotate"].includes(card.strength)) return [];
-      if (card.tool === "write") return [{ ...card, re: new RegExp(card.pattern, CASELESS ? "i" : "") }];
+      if (card.tool === "write") {
+        // `shell`: a looser pattern; when present the card also judges what a shell command writes.
+        const shellRe = typeof card.shell === "string" ? new RegExp(card.shell, CASELESS ? "i" : "") : null;
+        return [{ ...card, re: new RegExp(card.pattern, CASELESS ? "i" : ""), shellRe }];
+      }
       if (card.tool !== "shell" || typeof card.program !== "string") return [];
       return [{ ...card, re: new RegExp(card.pattern), programRe: new RegExp(`^(?:${card.program})$`) }];
     } catch {
@@ -647,8 +657,54 @@ function judgeShell(command, cards, ctx, hit) {
   const chain = lead && parseShell(lead.rest, ctx.ps);
   if (chain?.parsed && !changesDirectory(chain.segments, ctx.ps)) {
     judgeSegments(chain, cards, { ...ctx, base: lead.dir }, hit);
+    judgeShellWrites(chain, lead.rest, cards, { ...ctx, base: lead.dir }, hit);
   } else {
+    const moved = changesDirectory(whole.segments, ctx.ps); // relative paths no longer mean the cwd
     judgeSegments(whole, cards, ctx, hit);
+    judgeShellWrites(whole, command, cards, { ...ctx, moved }, hit);
+  }
+}
+
+// ---- files a shell command writes (only the cards that ask for it) ----------
+
+const WRITES_EACH = new Set([
+  "tee", "mv", "rm", "truncate", "set-content", "add-content", "out-file", "clear-content", "remove-item",
+  "move-item", "sc", "ac", "ri", "del", "erase", "mi", "move",
+]);
+const WRITES_LAST = new Set(["cp", "install", "copy-item", "copy", "cpi"]);
+const IN_PLACE = /^(?:--in-place(?:=.*)?|-[A-Za-z]*i.*)$/;
+const WRITER_WORDS = />|\b(?:tee|sed|mv|cp|rm|dd|truncate|install|set-content|add-content|out-file|clear-content|remove-item)\b/i;
+
+// The files a command's program overwrites, moves or removes, as typed.
+function writtenBy({ name, args }) {
+  const values = args.map((w) => w.value);
+  const files = values.filter((v) => !v.startsWith("-"));
+  if (WRITES_EACH.has(name)) return files;
+  if (WRITES_LAST.has(name)) return files.slice(-1);
+  if (name === "sed") return values.some((v) => IN_PLACE.test(v)) ? files : [];
+  if (name === "dd") return values.filter((v) => v.startsWith("of=")).map((v) => v.slice(3));
+  return [];
+}
+
+function judgeShellWrites({ segments, parsed }, command, cards, ctx, hit) {
+  const guarded = cards.filter((card) => card.tool === "write" && card.shellRe);
+  if (!guarded.length) return;
+  if (!parsed) {
+    // Unsplittable: any word that looks like the file, next to anything that looks like a write.
+    const words = command.split(/[\s"'<>=]+/);
+    for (const card of guarded) if (WRITER_WORDS.test(command) && words.some((w) => card.shellRe.test(w))) hit(card, "");
+    return;
+  }
+  const targets = [...segments.redirects, ...segments.flatMap((words) => {
+    const run = programOf(words, ctx.ps);
+    return run ? writtenBy(run) : [];
+  })];
+  for (const target of targets) {
+    const text = ctx.ps || process.platform === "win32" ? target.replace(/\\/g, "/") : target;
+    if (ctx.moved || VARIABLE.test(target) || target.startsWith("~")) {
+      // Where it points cannot be told: the file name alone decides.
+      for (const card of guarded) if (card.shellRe.test(target.replace(/\\/g, "/"))) hit(card, "");
+    } else judgeWrite(text, guarded, ctx, hit, ctx.base ?? ctx.cwd);
   }
 }
 
@@ -673,8 +729,8 @@ function judgeSegments({ segments, parsed }, cards, ctx, hit) {
   }
 }
 
-function judgeWrite(file, cards, ctx, hit) {
-  const target = realDir(path.resolve(ctx.cwd, file));
+function judgeWrite(file, cards, ctx, hit, from = ctx.cwd) {
+  const target = realDir(path.resolve(from, file));
   const root = path.dirname(realDir(path.join(ctx.workspace, "x")));
   const relative = path.relative(fold(root), fold(target)).split(path.sep).join("/");
   for (const card of cards) {

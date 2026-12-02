@@ -95,7 +95,7 @@ class GuardCase(unittest.TestCase):
 
 class Cards(GuardCase):
     def test_card_file(self) -> None:
-        self.assertEqual(list(CARDS), ["G1", "G2", "G3", "G4", "G5", "G6", "G7a", "G7b"])
+        self.assertEqual(list(CARDS), ["G1", "G2", "G3", "G4", "G5", "G6", "G7a", "G7b", "G8"])
         for cid, card in CARDS.items():
             self.assertEqual(card["strength"], "annotate" if cid == "G4" else "deny", cid)
             self.assertTrue(card["positive"] and card["negative"] and card["invariant"] and card["message"], cid)
@@ -251,6 +251,82 @@ class Scope(GuardCase):
     def test_engine_and_write_cards_are_unaffected(self) -> None:
         self.assertDenied(self.sh(f"cd {self.o} && {BARE}"), "G5")
         self.assertDenied(self.write(str(self.ws / "inbox" / "todos.md")), "G7a")
+
+
+class InstanceConfig(GuardCase):
+    """G8: Claude does not edit .exocortex/instance.toml, with a file tool or from the shell."""
+
+    def test_file_tools_and_path_spellings(self) -> None:
+        toml = self.ws / ".exocortex" / "instance.toml"
+        for tool in ("Write", "Edit", "MultiEdit"):
+            self.assertDenied(self.write(str(toml), tool), "G8")
+        for path in ("../.exocortex/instance.toml", str(self.ws / "projects" / ".." / ".exocortex" / "instance.toml")):
+            self.assertDenied(self.write(path, cwd=self.ws / "projects"), "G8")
+        self.assertEqual(self.ids(self.write(str(self.ws / ".Exocortex" / "Instance.toml"))), ["G8"] if CASELESS else [])
+        self.assertIsNone(self.write(str(self.plain / ".exocortex" / "instance.toml"), cwd=self.plain, project=self.plain))
+
+    def test_shell_writes_are_denied(self) -> None:
+        w = self.ws.as_posix()
+        for command in (
+            "echo x > .exocortex/instance.toml", "echo x >> ./.exocortex/instance.toml", "echo x >| .exocortex/instance.toml",
+            "echo x &> .exocortex/instance.toml", "echo x 2> .exocortex/instance.toml", "> .exocortex/instance.toml",
+            "cat > .exocortex/instance.toml <<'EOF'\n[guard]\nenabled = false\nEOF",
+            "cat <<EOF > '.exocortex/instance.toml'\nx\nEOF", f"echo x > {w}/.exocortex/instance.toml",
+            "echo x > .exocortex/../.exocortex/instance.toml", "printf x | tee .exocortex/instance.toml",
+            "echo x | tee -a .exocortex/instance.toml", "sed -i 's/true/false/' .exocortex/instance.toml",
+            "sed -i.bak -e 's/a/b/' .exocortex/instance.toml", "cp new.toml .exocortex/instance.toml",
+            "mv new.toml .exocortex/instance.toml", "rm .exocortex/instance.toml", "rm -f ./.exocortex/instance.toml",
+            "dd if=new.toml of=.exocortex/instance.toml", "truncate -s 0 .exocortex/instance.toml",
+            'echo x > "$WORKSPACE/.exocortex/instance.toml"', "echo x > ~/ws/.exocortex/instance.toml",
+            "cd .exocortex && echo x > instance.toml", "cd .exocortex; sed -i s/a/b/ instance.toml",
+            f"cd {w} && echo x > .exocortex/instance.toml", "git status && echo x > .exocortex/instance.toml",
+            "echo x > .exocortex/instance.toml \"unterminated",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G8")
+        self.assertDenied(self.sh("echo x > ../.exocortex/instance.toml", cwd=self.ws / "projects"), "G8")
+        self.assertDenied(self.sh("echo x > instance.toml", cwd=self.ws / ".exocortex"), "G8")
+
+    def test_powershell_writes_are_denied(self) -> None:
+        ps = {"tool": "PowerShell"}
+        for command in (
+            "'x' | Set-Content .exocortex\\instance.toml", "Add-Content -Path .exocortex/instance.toml -Value x",
+            "'x' | Out-File -FilePath .\\.exocortex\\instance.toml", "x > .exocortex\\instance.toml",
+            "Remove-Item .exocortex\\instance.toml", "Copy-Item new.toml .exocortex\\instance.toml",
+            "$f = 1; Set-Content \"$env:WS\\.exocortex\\instance.toml\" x",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command, **ps), "G8")
+
+    def test_reads_and_other_files_are_not_blocked(self) -> None:
+        self.assertSilent([
+            "cat .exocortex/instance.toml", "grep -n executor .exocortex/instance.toml", "head -n 5 .exocortex/instance.toml",
+            "sed -n 1,5p .exocortex/instance.toml", "cp .exocortex/instance.toml /tmp/instance.backup",
+            "echo x > .exocortex/instance.toml.bak", "echo x > .exocortex/notes.toml", "echo x > notes/instance.toml",
+            "echo x > /dev/null", "ls .exocortex 2>&1 | tee /tmp/ls.txt", "diff .exocortex/instance.toml new.toml > /tmp/d",
+            "git commit -m 'docs: describe echo x > .exocortex/instance.toml'",
+            "cat > notes.md <<'EOF'\necho x > .exocortex/instance.toml\nEOF",
+            "echo 'x > .exocortex/instance.toml'", "git log -- .exocortex/instance.toml",
+            "echo x > .exocortex/instance.toml.bak \"unterminated",
+        ])
+        self.assertSilent(["Get-Content .exocortex\\instance.toml", "x > notes\\instance.toml"], tool="PowerShell")
+        self.assertIsNone(self.sh("echo x > instance.toml", cwd=self.ws / "projects"))  # another file of that name
+        out = self.sh(f"cd {self.tmp.as_posix()} && echo x > instance.toml")  # moved, and resolved
+        self.assertIsNone(out)
+
+    def test_other_cards_still_do_not_read_redirections(self) -> None:
+        self.assertIsNone(self.sh("echo x > inbox/todos.md"))  # documented gap of G7a and G7b
+        self.assertIsNone(self.sh("echo x > contexts/work_logs/INDEX.md"))
+
+    def test_disabled_and_outside_a_workspace(self) -> None:
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G8"]\n')
+        self.assertIsNone(self.write(str(self.ws / ".exocortex" / "instance.toml")))
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml"))
+        self.toml(f"{TOML_OK}[guard]\nenabled = false\n")
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml"))
+        self.toml("")  # a workspace that is being set up: the file is still found, and still guarded
+        self.assertDenied(self.write(str(self.ws / ".exocortex" / "instance.toml")), "G8")
+        self.assertIsNone(self.sh("echo x > .exocortex/instance.toml", cwd=self.plain, project=self.plain))
 
 
 class ShellParsing(GuardCase):
