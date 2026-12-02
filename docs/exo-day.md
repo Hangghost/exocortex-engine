@@ -86,7 +86,8 @@ its commit, the tip as its parent and the files as `Exo-Pending:` trailers
 - `today_worklog_on`: where today's work_log exists (`content/<today>`, `main`).
 - `has_progress`: `commits_since_update > 0 or uncommitted > 0`. `/exo:eod` also skips a
   project whose `today_worklog_on` is not empty (updated today), so it asks about work done
-  after an update from the next day on.
+  after an update from the next day on. The text output's `progress N commit(s)` prints
+  `commits_since_update`, so it agrees with `has_progress`; `--json` carries both counts.
 
 Limits: an update commit of engine 0.5.0 or older records no files, so every later commit
 with material counts, its closing commit included (once, until the next update). Only the

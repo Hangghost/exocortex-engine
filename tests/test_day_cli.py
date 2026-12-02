@@ -244,6 +244,23 @@ class SurveyTests(DayCase):
             self.assertEqual(pr["commits_since_project_md"], 1)  # the raw count keeps its meaning
         self.assertEqual(pr["update_day"], DAY)
 
+    def test_text_survey_prints_the_count_has_progress_uses(self):
+        """The text line must agree with ``has_progress``: after the eod closing commit the raw
+        ``commits_since_project_md`` is 1 while there is no progress, and the line says 0."""
+        self.write("projects/alpha/report.md", "the day's work\n")
+        self.update(env=self.at(f"{DAY}T17:00"))
+        self.commit_pending("projects/alpha/report.md", at=f"{DAY}T17:05")
+        pr = self.survey()["projects"][0]["progress"]
+        self.assertEqual((pr["commits_since_project_md"], pr["commits_since_update"], pr["has_progress"]), (1, 0, False))
+        p = self.day("survey")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        lines = [ln for ln in p.stdout.splitlines() if ln.startswith("- alpha: progress")]
+        self.assertEqual(len(lines), 1, p.stdout)
+        self.assertTrue(lines[0].startswith("- alpha: progress 0 commit(s)"), lines[0])
+        self.commit_work("projects/alpha/more.md", "after the update\n", at=f"{DAY}T17:30")
+        p = self.day("survey")
+        self.assertIn("- alpha: progress 1 commit(s)", p.stdout)
+
     def test_closing_commit_after_midnight_is_not_progress(self):
         """Update at 23:58, closing commit at 00:01 the next day."""
         self.write("projects/alpha/report.md", "the day's work\n")
