@@ -145,7 +145,7 @@ The workspace may pin the contract in `.exocortex/instance.toml` with a top-leve
    ```toml
    [project]
    dependencies = [
-     "exocortex-engine @ git+https://github.com/Hangghost/exocortex-engine@v0.6.1",
+     "exocortex-engine @ git+https://github.com/Hangghost/exocortex-engine@v0.6.2",
    ]
    ```
 
