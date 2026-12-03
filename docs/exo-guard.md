@@ -32,8 +32,8 @@ remain the gates when the hook is not there (`--safe-mode`, hooks disabled, no `
 | G4 | `stash-hides-content` | `git stash` other than `list`, `show`, `drop` and `clear` (the last two are G3) | annotate |
 | G5 | `bare-interpreter` | `-m exocortex_engine.…` run by a Python that is not `[executor].python`; `uv run … exocortex_engine…`. The message carries the line to run instead, with `env` | deny |
 | G6 | `force-push` | `git push` with `-f`, `--force*`, `--mirror` or a `+` refspec, or deleting `main` | deny |
-| G7a | `todos-hand-edit` | Write, Edit or MultiEdit of `<workspace>/inbox/todos.md` | deny |
-| G7b | `generated-index-edit` | Write, Edit or MultiEdit of a generated index; the same paths as `generated_files.py` (a test pins the two together) | deny |
+| G7a | `todos-hand-edit` | Write, Edit or MultiEdit of `<workspace>/inbox/todos.md`, or a shell command that writes it (the same writers as G8: a redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`, `Copy-Item`). A relative path is resolved against the workspace, so a project's own `inbox/todos.md` is not this file | deny |
+| G7b | `generated-index-edit` | Write, Edit or MultiEdit of a generated index, or a shell command that writes one (the same writers as G7a); the same paths as `generated_files.py` (a test pins the two together, the shell file names included) | deny |
 | G8 | `instance-config-edit` | Write, Edit or MultiEdit of `<workspace>/.exocortex/instance.toml`, or a shell command that writes it: a `>`, `>>`, `>|` or `&>` redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`. The message asks the user to edit the file themselves | deny |
 
 No card blocks reading (`git show <ref>:<path>`, `git log`, `git diff`). Commands you type in
@@ -66,7 +66,9 @@ compared after resolving them against the workspace root or the current director
 
 A command is split on `;`, `&&`, `||`, `|`, `&`, newlines and parentheses (and braces for
 PowerShell). Heredoc bodies and comments are dropped; redirections are taken out of the words
-(only G8 reads the files they write); `$(…)` and backticks are split separately. A card looks
+(G7a, G7b and G8 read the files they write; the file name alone decides after a `cd`, with a
+variable or `~` in the path, or when the command cannot be split); `$(…)` and backticks are split
+separately. A card looks
 only at segments whose program matches, after `env`, `VAR=value` and similar prefixes, and for
 git after global options such as `-C` and `-c`. So a commit message or a `grep` pattern
 mentioning a command does not fire. If splitting fails (unclosed quote), every `git` word is
@@ -94,9 +96,8 @@ permission prompts are unaffected. Nothing is rewritten and nothing asks you to 
 - Commands inside `bash -c "…"`, `xargs git …`, git aliases and script files.
 - `git push --all`, and creating a managed branch by fetch (`git fetch <remote> <src>:project/<name>`).
 - Other ways to lose work: `rm`.
-- Shell redirections into `inbox/todos.md` or a generated index (G8 reads them for
-  `instance.toml` only). A write to `instance.toml` made by a script or an interpreter
-  (`python -c`, `node -e`) is not seen either.
+- A write to `instance.toml`, `inbox/todos.md` or a generated index made by a script or an
+  interpreter (`python -c`, `node -e`) is not seen. Shell writes to them are (G7a, G7b, G8).
 - Remote-tracking names are recognised as `origin/…` or `refs/remotes/<remote>/…` only; the
   fetch-back that G2 allows takes any first path segment as the remote, so a local branch spelled
   `<x>/project/<name>` passes as one.

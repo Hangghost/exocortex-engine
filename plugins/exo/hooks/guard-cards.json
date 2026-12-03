@@ -211,8 +211,9 @@
     "invariant": "I6",
     "tool": "write",
     "pattern": "^inbox/todos\\.md$",
+    "shell": "(^|/)todos\\.md$",
     "strength": "deny",
-    "message": "inbox/todos.md 只經 todo CLI 寫入：用 /exo:todo add|set|done。",
+    "message": "inbox/todos.md 只經 todo CLI 寫入：用 /exo:todo add|set|done，不用 Write、Edit，也不用 shell 重導、tee、sed -i、cp、mv。",
     "positive": [
       "inbox/todos.md"
     ],
@@ -220,6 +221,33 @@
       "inbox/todos.md.bak",
       "inbox/notes.md",
       "projects/alpha/inbox/todos.md"
+    ],
+    "shellPositive": [
+      "echo x > inbox/todos.md",
+      "echo x >> ./inbox/todos.md",
+      "echo x >| inbox/todos.md",
+      "printf x | tee inbox/todos.md",
+      "echo x | tee -a inbox/../inbox/todos.md",
+      "sed -i 's/ready/done/' inbox/todos.md",
+      "cp new.md inbox/todos.md",
+      "mv new.md inbox/todos.md",
+      "rm inbox/todos.md",
+      "cat > inbox/todos.md <<'EOF'\n- [ ] x\nEOF",
+      "cd inbox && echo x > todos.md",
+      "echo x > \"$WORKSPACE/inbox/todos.md\"",
+      "git status && echo x > inbox/todos.md"
+    ],
+    "shellNegative": [
+      "cat inbox/todos.md",
+      "grep -n ready inbox/todos.md",
+      "sed -n 1,5p inbox/todos.md",
+      "cp inbox/todos.md /tmp/todos.backup",
+      "echo x > inbox/todos.md.bak",
+      "echo x > inbox/notes.md",
+      "echo x > projects/alpha/inbox/todos.md",
+      "echo x > todos.md",
+      "git log -- inbox/todos.md",
+      "git commit -m 'docs: describe echo x > inbox/todos.md'"
     ]
   },
   {
@@ -228,8 +256,9 @@
     "invariant": "I7",
     "tool": "write",
     "pattern": "^contexts/([^/]+)/(?:INDEX\\.md|INDEX_archive\\.md|INDEX_reviews\\.md)$",
+    "shell": "(^|/)(?:INDEX\\.md|INDEX_archive\\.md|INDEX_reviews\\.md)$",
     "strength": "deny",
-    "message": "contexts/<資料夾>/INDEX*.md 是生成檔，/exo:content commit 會在分支上重算：不要手改，本機那份若已改過請使用者丟棄。",
+    "message": "contexts/<資料夾>/INDEX*.md 是生成檔，/exo:content commit 會在分支上重算：不要手改（Write、Edit、shell 重導、tee、sed -i、cp、mv、rm 都不行），本機那份若已改過請使用者丟棄。",
     "positive": [
       "contexts/work_logs/INDEX.md",
       "contexts/survey/INDEX_archive.md",
@@ -240,6 +269,30 @@
       "contexts/INDEX.md",
       "contexts/work_logs/old/INDEX.md",
       "projects/INDEX.md"
+    ],
+    "shellPositive": [
+      "echo x > contexts/work_logs/INDEX.md",
+      "echo x >> ./contexts/survey/INDEX_archive.md",
+      "printf x | tee contexts/thought_review/INDEX_reviews.md",
+      "sed -i 's/a/b/' contexts/work_logs/INDEX.md",
+      "cp new.md contexts/work_logs/INDEX.md",
+      "mv new.md contexts/new-folder/INDEX.md",
+      "rm contexts/work_logs/INDEX_archive.md",
+      "cat > contexts/work_logs/INDEX.md <<'EOF'\nx\nEOF",
+      "cd contexts/work_logs && echo x > INDEX.md",
+      "echo x > \"$WORKSPACE/contexts/work_logs/INDEX.md\""
+    ],
+    "shellNegative": [
+      "cat contexts/work_logs/INDEX.md",
+      "grep -n alpha contexts/work_logs/INDEX.md",
+      "git checkout -- contexts/work_logs/INDEX.md",
+      "cp contexts/work_logs/INDEX.md /tmp/index.backup",
+      "echo x > contexts/work_logs/2026-03-10-alpha.md",
+      "echo x > contexts/INDEX.md",
+      "echo x > contexts/work_logs/old/INDEX.md",
+      "echo x > projects/INDEX.md",
+      "echo x > contexts/work_logs/INDEX.md.bak",
+      "git commit -m 'docs: describe echo x > contexts/work_logs/INDEX.md'"
     ]
   },
   {

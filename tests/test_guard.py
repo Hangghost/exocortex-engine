@@ -114,6 +114,21 @@ class Cards(GuardCase):
             for example in card["negative"]:
                 with self.subTest(card=cid, miss=example):
                     self.assertNotIn(cid, self.ids(self.run_card(card, example)))
+            # a write card with a `shell` pattern also judges what a shell command writes
+            for example in card.get("shellPositive", []):
+                with self.subTest(card=cid, shell_hit=example):
+                    out = self.sh(example)
+                    self.assertEqual(self.ids(out), [cid], out)
+                    self.assertEqual(out["permissionDecision"], "deny")
+            for example in card.get("shellNegative", []):
+                with self.subTest(card=cid, shell_miss=example):
+                    self.assertNotIn(cid, self.ids(self.sh(example)))
+
+    def test_g7_cards_have_shell_examples(self) -> None:
+        for cid in ("G7a", "G7b"):
+            with self.subTest(card=cid):
+                self.assertIn("shell", CARDS[cid])
+                self.assertTrue(CARDS[cid].get("shellPositive") and CARDS[cid].get("shellNegative"))
 
     def test_outside_a_workspace_every_example_is_silent(self) -> None:
         for cid, card in CARDS.items():
@@ -122,9 +137,14 @@ class Cards(GuardCase):
                     args = {"command": example} if card["tool"] == "shell" else {"file_path": str(self.plain / example)}
                     tool = "Bash" if card["tool"] == "shell" else "Write"
                     self.assertIsNone(self.call(tool, args, cwd=self.plain, project=self.plain))
+            for example in card.get("shellPositive", []):
+                with self.subTest(card=cid, shell_example=example):
+                    self.assertIsNone(self.sh(example, cwd=self.plain, project=self.plain))
 
     def test_g7b_matches_generated_files(self) -> None:
         self.assertEqual(CARDS["G7b"]["pattern"], CONTEXTS_INDEX_PATH_RE.pattern)
+        names = "|".join(re.escape(n) for n in sorted(CONTEXTS_INDEX_FILES))  # the shell form: the file name decides
+        self.assertEqual(CARDS["G7b"]["shell"], f"(^|/)(?:{names})$")
         paths = [f"contexts/{d}/{n}" for d in ("work_logs", "new-folder") for n in sorted(CONTEXTS_INDEX_FILES)]
         paths += ["contexts/work_logs/INDEX_old.md", "contexts/a/b/INDEX.md", "contexts/INDEX.md", "x/contexts/a/INDEX.md"]
         for path in paths:
@@ -314,10 +334,6 @@ class InstanceConfig(GuardCase):
         out = self.sh(f"cd {self.tmp.as_posix()} && echo x > instance.toml")  # moved, and resolved
         self.assertIsNone(out)
 
-    def test_other_cards_still_do_not_read_redirections(self) -> None:
-        self.assertIsNone(self.sh("echo x > inbox/todos.md"))  # documented gap of G7a and G7b
-        self.assertIsNone(self.sh("echo x > contexts/work_logs/INDEX.md"))
-
     def test_disabled_and_outside_a_workspace(self) -> None:
         self.toml(f'{TOML_OK}[guard]\ndisable = ["G8"]\n')
         self.assertIsNone(self.write(str(self.ws / ".exocortex" / "instance.toml")))
@@ -327,6 +343,82 @@ class InstanceConfig(GuardCase):
         self.toml("")  # a workspace that is being set up: the file is still found, and still guarded
         self.assertDenied(self.write(str(self.ws / ".exocortex" / "instance.toml")), "G8")
         self.assertIsNone(self.sh("echo x > .exocortex/instance.toml", cwd=self.plain, project=self.plain))
+
+
+class ShellWritesOfG7(GuardCase):
+    """G7a and G7b read shell writes the way G8 does (redirections, tee, sed -i, cp, mv, rm, dd of=)."""
+
+    def test_redirections_and_writers_are_denied_per_card(self) -> None:
+        for command, card in [
+            ("echo x > inbox/todos.md", "G7a"), ("echo x >> inbox/todos.md", "G7a"), ("echo x 2> inbox/todos.md", "G7a"),
+            ("tee inbox/todos.md < new.md", "G7a"), ("dd if=new.md of=inbox/todos.md", "G7a"),
+            ("truncate -s 0 inbox/todos.md", "G7a"), ("sed -i.bak -e s/a/b/ inbox/todos.md", "G7a"),
+            ("echo x > contexts/work_logs/INDEX.md", "G7b"), ("tee contexts/survey/INDEX_archive.md", "G7b"),
+            ("echo x | tee -a contexts/thought_review/INDEX_reviews.md", "G7b"),
+            ("dd if=new.md of=contexts/work_logs/INDEX.md", "G7b"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), card)
+
+    def test_one_command_writing_several_guarded_files_names_each_card(self) -> None:
+        self.assertDenied(self.sh("echo x > inbox/todos.md && echo y > contexts/work_logs/INDEX.md"), "G7a", "G7b")
+        self.assertDenied(self.sh("echo x > inbox/todos.md && echo y > .exocortex/instance.toml"), "G7a", "G8")
+
+    def test_the_path_is_resolved_against_the_workspace(self) -> None:
+        w = self.ws.as_posix()
+        self.assertDenied(self.sh(f"echo x > {w}/inbox/todos.md"), "G7a")
+        self.assertDenied(self.sh("echo x > ../inbox/todos.md", cwd=self.ws / "projects"), "G7a")
+        self.assertDenied(self.sh("echo x > todos.md", cwd=self.ws / "inbox"), "G7a")
+        self.assertDenied(self.sh("echo x > INDEX.md", cwd=self.ws / "contexts" / "work_logs"), "G7b")
+        self.assertDenied(self.sh(f"cd {w} && echo x > inbox/todos.md"), "G7a")
+        # another file of the same name, a project's own inbox, a path outside the workspace
+        self.assertSilent(["echo x > todos.md", "echo x > projects/alpha/inbox/todos.md", "echo x > contexts/INDEX.md",
+                           f"echo x > {self.plain.as_posix()}/inbox/todos.md", "echo x > INDEX.md"])
+        self.assertSilent(["echo x > todos.md"], cwd=self.ws / "projects")
+        self.assertIsNone(self.sh("echo x > ../inbox/todos.md", cwd=self.plain, project=self.plain))
+
+    def test_after_a_cd_or_with_a_variable_the_file_name_decides(self) -> None:
+        for command, card in [
+            ("cd inbox; echo x > todos.md", "G7a"), ("cd inbox && sed -i s/a/b/ todos.md", "G7a"),
+            ('echo x > "$WS/inbox/todos.md"', "G7a"), ("echo x > ~/ws/inbox/todos.md", "G7a"),
+            ("cd contexts/work_logs && echo x > INDEX_reviews.md", "G7b"),
+            ("echo x > $WS/contexts/a/INDEX.md", "G7b"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), card)
+        self.assertSilent(["cd inbox && echo x > notes.md", "cd contexts && echo x > INDEX_old.md"])
+
+    def test_unsplittable_command_falls_back_to_the_file_name(self) -> None:
+        self.assertDenied(self.sh('echo x > inbox/todos.md "unterminated'), "G7a")
+        self.assertDenied(self.sh("echo x > contexts/work_logs/INDEX.md 'unterminated"), "G7b")
+        self.assertIsNone(self.sh('echo x > inbox/notes.md "unterminated'))
+
+    def test_reads_and_the_documented_recovery_are_not_blocked(self) -> None:
+        self.assertSilent([
+            "cat inbox/todos.md", "grep -n ready inbox/todos.md", "head -n 5 contexts/work_logs/INDEX.md",
+            "sed -n 1,5p inbox/todos.md", "cp inbox/todos.md /tmp/todos.backup", "diff inbox/todos.md new.md > /tmp/d",
+            "git checkout -- contexts/work_logs/INDEX.md",  # what /exo:content tells the user to do with a stray copy
+            "git show main:inbox/todos.md > /tmp/todos.main", "ls contexts/work_logs 2>&1 | tee /tmp/ls.txt",
+            "git commit -m 'docs: never echo x > inbox/todos.md or tee contexts/work_logs/INDEX.md'",
+            "cat > notes.md <<'EOF'\necho x > inbox/todos.md\nEOF",
+            "echo 'x > contexts/work_logs/INDEX.md'",
+        ])
+
+    def test_powershell_writes(self) -> None:
+        ps = {"tool": "PowerShell"}
+        for command, card in [
+            ("'x' | Set-Content inbox\\todos.md", "G7a"), ("Add-Content -Path inbox/todos.md -Value x", "G7a"),
+            ("x > inbox\\todos.md", "G7a"), ("Copy-Item new.md inbox\\todos.md", "G7a"),
+            ("'x' | Out-File contexts\\work_logs\\INDEX.md", "G7b"), ("Remove-Item contexts/survey/INDEX_archive.md", "G7b"),
+        ]:
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command, **ps), card)
+        self.assertSilent(["Get-Content inbox\\todos.md", "x > inbox\\notes.md", "x > projects\\alpha\\inbox\\todos.md"], **ps)
+
+    def test_disable_turns_off_the_shell_half_too(self) -> None:
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G7a"]\n')
+        self.assertIsNone(self.sh("echo x > inbox/todos.md"))
+        self.assertDenied(self.sh("echo x > contexts/work_logs/INDEX.md"), "G7b")
 
 
 class ShellParsing(GuardCase):
