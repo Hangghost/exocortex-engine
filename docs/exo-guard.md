@@ -27,7 +27,7 @@ remain the gates when the hook is not there (`--safe-mode`, hooks disabled, no `
 | Id | Name | Fires on | Strength |
 |---|---|---|---|
 | G1 | `managed-branch-checkout` | `git checkout` / `switch` / `worktree add` whose branch or start point is `content/*` or `project/*` (restoring paths from such a ref is allowed) | deny |
-| G2 | `managed-ref-raw-write` | `git merge`, `rebase`, `reset`, `cherry-pick`, `update-ref`, `push`, or `branch` with `-f` `-d` `-D` `-m` `-M` `-c` `-C`, naming such a ref. `git branch <name> [<start>]` creating one is denied unless `<start>` is exactly `<remote>/<name>`, the fetch-back command `survey` suggests (`git branch project/<name> <remote>/project/<name>`); listing forms such as `-a`, `-r`, `--list`, `--contains` are not creation | deny |
+| G2 | `managed-ref-raw-write` | `git merge`, `rebase`, `reset`, `cherry-pick`, `update-ref`, `push`, or `branch` with `-f` `-d` `-D` `-m` `-M` `-c` `-C`, naming such a ref. `git branch <name> [<start>]` creating one is denied unless `<start>` is exactly `<remote>/<name>`, the fetch-back command `survey` suggests (`git branch project/<name> <remote>/project/<name>`); listing forms such as `-a`, `-r`, `--list`, `--contains` are not creation. Also `git push --all` (or `--branches`), which takes every local branch, and `git fetch <remote> <src>:<dst>` whose `<dst>` is a local `content/*` or `project/*` branch, or every local branch (`*`, `refs/heads/*`): allowed only as the same-name fetch-back `<name>:<name>` (either side may be spelled `refs/heads/<name>`), without a `+` or `-f`. A fetch without `:`, a remote-tracking `<dst>` (`refs/remotes/…`) and a `<dst>` outside `content/*` and `project/*` are not judged | deny |
 | G3 | `discard-worktree` | `git reset --hard`; `git clean -f` without `-n`; `git checkout` or `restore` of `.`, `:/` or `*`; `git restore` with no path; `git checkout -f` / `--force`; `git switch -f` / `--force` / `--discard-changes`; `git stash drop` and `git stash clear` | deny |
 | G4 | `stash-hides-content` | `git stash` other than `list`, `show`, `drop` and `clear` (the last two are G3) | annotate |
 | G5 | `bare-interpreter` | `-m exocortex_engine.…` run by a Python that is not `[executor].python`; `uv run … exocortex_engine…`. The message carries the line to run instead, with `env` | deny |
@@ -94,7 +94,9 @@ permission prompts are unaffected. Nothing is rewritten and nothing asks you to 
 ## Not covered
 
 - Commands inside `bash -c "…"`, `xargs git …`, git aliases and script files.
-- `git push --all`, and creating a managed branch by fetch (`git fetch <remote> <src>:project/<name>`).
+- Other ways to push or fetch managed branches: `git push` with a glob or matching refspec
+  (`refs/heads/*`, `:`), and `git pull <remote> <src>:project/<name>` (G2 reads `fetch` and
+  `push --all`, not `pull`).
 - Other ways to lose work: `rm`.
 - A write to `instance.toml`, `inbox/todos.md` or a generated index made by a script or an
   interpreter (`python -c`, `node -e`) is not seen. Shell writes to them are (G7a, G7b, G8).

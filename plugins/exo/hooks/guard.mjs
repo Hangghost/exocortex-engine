@@ -421,6 +421,10 @@ const RAW_WRITE_VALUED = {
   rebase: ["-x", "--exec", "-s", "--strategy", "-X", "--strategy-option"],
   "update-ref": ["-m"],
   push: ["-o", "--push-option", "--repo", "--receive-pack", "--exec"],
+  fetch: [
+    "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack", "-o", "--server-option",
+    "--refmap", "--negotiation-tip", "--filter", "--submodule-prefix", "--recurse-submodules-default",
+  ],
 };
 
 // `git branch` options that list, filter or edit settings of existing branches: no creation.
@@ -444,9 +448,33 @@ function branchWritesManaged(p) {
   return !(slash > 0 && remote.slice(slash + 1) === name);
 }
 
+// `git fetch <remote> <src>:<dst>` writes the local branch <dst>. Like `git branch`, it is allowed
+// only as the fetch-back of the same-named branch (`project/<name>:project/<name>`, either side
+// also spelled refs/heads/…), and only without `+` or -f, so a diverged local branch is refused
+// rather than overwritten. A <dst> that is every local branch (`*`, `refs/heads/*`, `refs/*`) writes
+// the managed ones too. A refspec without `:` and a remote-tracking <dst> write no local branch.
+const heads = (ref) => ref.replace(/^(?:refs\/)?heads\//, "");
+
+function fetchWritesManaged(p) {
+  if (p.has("--all", "--multiple")) return false; // the operands are remotes, never refspecs
+  const forced = p.has("-f", "--force");
+  return [...p.operands, ...p.paths].slice(1).some((spec) => { // the first operand is the remote
+    const colon = spec.indexOf(":");
+    if (colon < 0) return false;
+    const plus = spec.startsWith("+");
+    const src = heads(spec.slice(plus ? 1 : 0, colon));
+    const dst = heads(spec.slice(colon + 1));
+    if (dst === "*" || dst === "refs/*") return true;
+    if (!/^(?:content|project)\/./.test(dst)) return false;
+    return plus || forced || src !== dst;
+  });
+}
+
 function rawWritesManaged({ subject, args }) {
   const p = parseArgs(args, RAW_WRITE_VALUED[subject]);
   if (subject === "branch") return branchWritesManaged(p);
+  if (subject === "fetch") return fetchWritesManaged(p);
+  if (subject === "push" && p.has("--all", "--branches")) return true; // takes every local branch, managed ones too
   const onto = p.flags.get("--onto");
   return [...p.operands, ...(typeof onto === "string" ? [onto] : [])].some(namesManaged);
 }

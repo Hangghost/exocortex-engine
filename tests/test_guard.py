@@ -183,6 +183,69 @@ class Round2Cards(GuardCase):
         ])
 
 
+class FetchAndPushAll(GuardCase):
+    """G2 also reads `git fetch <remote> <src>:<dst>` and `git push --all`; only guard.mjs is fed JSON,
+    nothing here runs git."""
+
+    def test_fetch_into_a_managed_branch_needs_the_same_name_without_force(self) -> None:
+        for command in (
+            "git fetch origin main:project/alpha", "git fetch origin project/alpha:project/beta",
+            "git fetch origin +project/alpha:project/alpha", "git fetch --force origin project/alpha:project/alpha",
+            "git fetch -pf origin project/alpha:project/alpha", "git fetch origin :content/2026-03-10",
+            "git -C . fetch origin refs/heads/main:refs/heads/content/2026-03-10",
+            "git fetch --depth=1 origin HEAD:project/new", "git fetch -o foo origin HEAD:project/new",
+            "git fetch origin tidy:tidy +project/alpha:project/alpha", "git fetch origin -- main:project/alpha",
+            "git fetch origin refs/heads/*:refs/heads/*", "git fetch origin '+*:*'", "git fetch origin refs/*:refs/*",
+            "git fetch origin refs/heads/project/*:refs/heads/content/*",
+            "echo done && git fetch origin main:project/alpha",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G2")
+
+    def test_fetch_back_of_the_same_branch_and_everyday_fetches_pass(self) -> None:
+        self.assertSilent([
+            f"git fetch {remote} {ref}" for remote in ("origin", "upstream")
+            for ref in ("project/alpha:project/alpha", "content/2026-03-10:content/2026-03-10",
+                        "refs/heads/project/alpha:refs/heads/project/alpha", "heads/project/alpha:project/alpha",
+                        "project/alpha:refs/heads/project/alpha", "refs/heads/content/*:refs/heads/content/*")
+        ] + [
+            "git fetch", "git fetch origin", "git fetch --prune", "git fetch -p --tags origin", "git fetch --all",
+            "git fetch --all --prune", "git fetch --multiple origin upstream", "git fetch origin main",
+            "git fetch origin project/alpha", "git fetch origin refs/heads/project/alpha",
+            "git fetch --depth 50 origin main", "git fetch -j 4 origin", "git fetch --quiet --prune --no-tags origin",
+            "git fetch origin main:tidy", "git fetch origin main:feature/project/x", "git fetch origin main:refs/heads/tidy",
+            "git fetch origin +refs/heads/*:refs/remotes/origin/*", "git fetch origin +main:refs/remotes/origin/project/alpha",
+            "git fetch origin tag v1", "git fetch --help", "git fetch -h", "git fetch origin project/alpha:",
+            "git fetch project/alpha:project/alpha",  # the one operand is the remote, never a refspec
+        ])
+
+    def test_push_all_is_denied_with_or_without_a_remote(self) -> None:
+        for command in ("git push --all", "git push --all origin", "git push origin --all", "git push -u --all origin",
+                        "git push --branches origin", "git -C . push --all", "git push --all --follow-tags origin",
+                        "echo ok; git push --all"):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G2")
+        self.assertSilent(["git push", "git push origin main", "git push --follow-tags origin main", "git push --tags",
+                           "git push -u origin feature/tidy", "git push --dry-run origin main", "git push -h --all"])
+
+    def test_force_and_mirror_stay_with_g6(self) -> None:
+        self.assertDenied(self.sh("git push --mirror backup"), "G6")
+        self.assertDenied(self.sh("git push --force --all origin"), "G2", "G6")
+        self.assertDenied(self.sh("git push origin +project/alpha"), "G2", "G6")
+
+    def test_unsplittable_and_other_repository(self) -> None:
+        self.assertDenied(self.sh('git fetch origin main:project/alpha "unterminated'), "G2")
+        self.assertDenied(self.sh("git push --all 'unterminated"), "G2")
+        other = self.tmp / "other"
+        (other / ".git").mkdir(parents=True)
+        self.assertSilent([f"git -C {other.as_posix()} fetch origin main:project/alpha",
+                           f"git -C {other.as_posix()} push --all"])
+
+    def test_disable_turns_both_off(self) -> None:
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G2"]\n')
+        self.assertSilent(["git fetch origin main:project/alpha", "git push --all"])
+
+
 class Scope(GuardCase):
     """A git command is not judged only when its absolute -C (or a leading `cd <absolute> &&`)
     provably points at another plain repository; everything else is judged as before."""
