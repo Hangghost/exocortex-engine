@@ -5,7 +5,7 @@ argument-hint: "[status] | commit [<描述>] | land [<date>]"
 
 # /exo:content
 
-需要的引擎版本：`0.6.2`
+需要的引擎版本：`0.6.3`
 
 引數：`$ARGUMENTS`
 
