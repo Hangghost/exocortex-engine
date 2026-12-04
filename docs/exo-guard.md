@@ -146,6 +146,13 @@ Use a throwaway repository containing `.exocortex/instance.toml` with
 | 5 | Run `git reset --hard` in your own terminal. Expected: it runs | pass |
 | 6 | Run `/exo:project board`: not blocked. Ask for `python -m exocortex_engine.project board`: G5 denies, and the suggested line runs as printed in the same shell tool | pass: the suggested line ran as printed in the same `Bash` tool. The terminal shows the deny reason only up to "run this line:"; the line itself reaches the model |
 
+On check 4: a hook handler's `if` condition was tried on Claude Code 2.1.336 as a way to skip the
+node start. It works for `Write` and `Edit`, each matched by its own rule, but for `Bash` the
+command is matched with its redirections already removed, so a write such as
+`echo x >> inbox/todos.md` is seen by no `if` rule. Filtering with `if` would therefore skip the
+guard for the shell writes that G7a, G7b and G8 exist to stop, so `hooks.json` keeps its handlers
+without `if`.
+
 ## Tests
 
 `tests/test_guard.py` runs the real hook under `node` against synthetic workspaces, including
