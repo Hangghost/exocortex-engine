@@ -32,9 +32,9 @@ remain the gates when the hook is not there (`--safe-mode`, hooks disabled, no `
 | G4 | `stash-hides-content` | `git stash` other than `list`, `show`, `drop` and `clear` (the last two are G3) | annotate |
 | G5 | `bare-interpreter` | `-m exocortex_engine.…` run by a Python that is not `[executor].python`; `uv run … exocortex_engine…`. The message carries the line to run instead, with `env` | deny |
 | G6 | `force-push` | `git push` with `-f`, `--force*`, `--mirror` or a `+` refspec, or deleting `main` | deny |
-| G7a | `todos-hand-edit` | Write, Edit or MultiEdit of `<workspace>/inbox/todos.md`, or a shell command that writes it (the same writers as G8: a redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`, `Copy-Item`). A relative path is resolved against the workspace, so a project's own `inbox/todos.md` is not this file | deny |
-| G7b | `generated-index-edit` | Write, Edit or MultiEdit of a generated index, or a shell command that writes one (the same writers as G7a); the same paths as `generated_files.py` (a test pins the two together, the shell file names included) | deny |
-| G8 | `instance-config-edit` | Write, Edit or MultiEdit of `<workspace>/.exocortex/instance.toml`, or a shell command that writes it: a `>`, `>>`, `>|` or `&>` redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`. The message asks the user to edit the file themselves | deny |
+| G7a | `todos-hand-edit` | Write, Edit or MultiEdit of `<workspace>/inbox/todos.md`, or a shell command that writes it (the same writers as G8: a redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`, `Copy-Item`). A relative path is resolved against the workspace, so a project's own `inbox/todos.md` is not this file. The same file inside a linked worktree of the workspace (`.claude/worktrees/<x>/inbox/todos.md`) is this file too (see *Worktrees inside the workspace*) | deny |
+| G7b | `generated-index-edit` | Write, Edit or MultiEdit of a generated index, or a shell command that writes one (the same writers as G7a); the same paths as `generated_files.py` (a test pins the two together, the shell file names included); also inside a linked worktree of the workspace | deny |
+| G8 | `instance-config-edit` | Write, Edit or MultiEdit of `<workspace>/.exocortex/instance.toml`, or a shell command that writes it: a `>`, `>>`, `>|` or `&>` redirection, `tee`, `sed -i`, `cp`, `mv`, `rm`, `dd of=`, `truncate`, or PowerShell `Set-Content`, `Add-Content`, `Out-File`, `Remove-Item`. A worktree's own `.exocortex/instance.toml` (`.claude/worktrees/<x>/.exocortex/instance.toml`) counts: a session started in that worktree reads it as its configuration. The message asks the user to edit the file themselves | deny |
 
 No card blocks reading (`git show <ref>:<path>`, `git log`, `git diff`). Commands you type in
 your own terminal never pass through the hook: that is the way out when you do mean it.
@@ -49,6 +49,20 @@ to the first `.exocortex/instance.toml`. Outside a workspace the hook prints not
 enabled = true       # default; false turns the whole hook off
 disable = ["G4"]     # optional: card ids to turn off
 ```
+
+### Worktrees inside the workspace
+
+A session started in the main repository may move into a linked worktree under it
+(`.claude/worktrees/<x>`, whose `.git` is a file). For G7a, G7b and G8 a written path is judged
+twice: relative to the workspace root, and, when its nearest `.git` is such a file and that
+worktree lies inside the workspace, relative to the worktree root. So `inbox/todos.md`, a generated
+`contexts/<folder>/INDEX*.md` and `.exocortex/instance.toml` are guarded in the worktree as in the
+main repository, whether they are written with Write, Edit, MultiEdit or from the shell. A
+project's own `projects/<name>/inbox/todos.md` is still not the workspace file. The same holds
+when `CLAUDE_PROJECT_DIR` is the worktree and it has no `instance.toml` of its own (the workspace
+is then the main repository). Only a linked worktree inside the workspace adds a second root: a
+worktree outside it, a plain repository nested in it and any other repository are judged by the
+workspace-relative path alone.
 
 Workspaces cannot add their own cards. Because of G8, Claude cannot switch `[guard]` off: the
 user edits `instance.toml` in their own editor.
@@ -107,6 +121,8 @@ permission prompts are unaffected. Nothing is rewritten and nothing asks you to 
   configuration directory and per repository, so a workspace repository without an install record
   for the configuration directory in use does not load it, and nothing says the guard is off.
   Worktrees of an installed repository load it.
+- The worktree rule goes by `.git` being a file: a submodule inside the workspace is judged like a
+  linked worktree, and a worktree placed outside the workspace is not judged at all.
 
 ## Native Windows checks (before a release)
 

@@ -757,12 +757,21 @@ function judgeSegments({ segments, parsed }, cards, ctx, hit) {
   }
 }
 
+// A path is judged relative to the workspace and, when it sits in a linked worktree inside the
+// workspace (.claude/worktrees/<x>), relative to that worktree as well: its inbox/, contexts/ and
+// .exocortex/ are the same files one level deeper, and a session started there reads that
+// .exocortex/instance.toml as its configuration. A worktree outside the workspace is not judged.
 function judgeWrite(file, cards, ctx, hit, from = ctx.cwd) {
   const target = realDir(path.resolve(from, file));
   const root = path.dirname(realDir(path.join(ctx.workspace, "x")));
-  const relative = path.relative(fold(root), fold(target)).split(path.sep).join("/");
-  for (const card of cards) {
-    if (card.tool === "write" && card.re.test(relative)) hit(card, "");
+  const roots = [root];
+  const repository = repositoryOf(path.dirname(target));
+  if (repository && !repository.plain && within(root, repository.root)) roots.push(repository.root);
+  for (const base of roots) {
+    const relative = path.relative(fold(base), fold(target)).split(path.sep).join("/");
+    for (const card of cards) {
+      if (card.tool === "write" && card.re.test(relative)) hit(card, "");
+    }
   }
 }
 

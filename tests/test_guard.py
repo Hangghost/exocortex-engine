@@ -50,6 +50,9 @@ class GuardCase(unittest.TestCase):
         for d in (self.ws / ".exocortex", self.ws / "projects", self.plain):
             d.mkdir(parents=True)
         self.toml()
+        self.wt = self.ws / ".claude" / "worktrees" / "x"  # a linked worktree: its .git is a file
+        self.wt.mkdir(parents=True)
+        (self.wt / ".git").write_text("gitdir: ../../../.git/worktrees/x\n", encoding="utf-8")
 
     def toml(self, text: str = TOML_OK) -> None:
         (self.ws / ".exocortex" / "instance.toml").write_bytes(text.encode("utf-8"))
@@ -244,6 +247,83 @@ class FetchAndPushAll(GuardCase):
     def test_disable_turns_both_off(self) -> None:
         self.toml(f'{TOML_OK}[guard]\ndisable = ["G2"]\n')
         self.assertSilent(["git fetch origin main:project/alpha", "git push --all"])
+
+
+class WorktreePaths(GuardCase):
+    """G7a, G7b and G8 also judge a file inside a linked worktree that sits in the workspace
+    (`.claude/worktrees/<x>`): the session was started in the main repository and then moved there."""
+
+    FILES = (("inbox/todos.md", "G7a"), ("contexts/work_logs/INDEX.md", "G7b"), (".exocortex/instance.toml", "G8"))
+
+    def test_file_tools_in_the_worktree_are_denied(self) -> None:
+        for rel, card in self.FILES:
+            for tool in ("Write", "Edit", "MultiEdit"):
+                with self.subTest(file=rel, tool=tool):
+                    self.assertDenied(self.write(str(self.wt / rel), tool, cwd=self.wt), card)
+                    self.assertDenied(self.write(rel, tool, cwd=self.wt), card)  # relative to the cwd
+
+    def test_shell_writes_in_the_worktree_are_denied(self) -> None:
+        w = self.wt.as_posix()
+        for rel, card in self.FILES:
+            for command, cwd in ((f"echo x >> {rel}", self.wt), (f"echo x > {w}/{rel}", self.ws),
+                                 (f"echo x > .claude/worktrees/x/{rel}", self.ws), (f"printf x | tee {rel}", self.wt),
+                                 (f"sed -i 's/a/b/' {rel}", self.wt), (f"cp new {rel}", self.wt), (f"rm {rel}", self.wt)):
+                with self.subTest(command=command):
+                    self.assertDenied(self.sh(command, cwd=cwd), card)
+
+    def test_powershell_writes_in_the_worktree_are_denied(self) -> None:
+        for rel, card in self.FILES:
+            with self.subTest(file=rel):
+                self.assertDenied(self.sh(f"Set-Content -Path {rel} -Value x", "PowerShell", cwd=self.wt), card)
+
+    def test_project_dir_in_the_worktree_without_its_own_instance_toml(self) -> None:
+        # the workspace is still the main repository: the walk up from the worktree finds its file
+        for rel, card in self.FILES:
+            with self.subTest(file=rel):
+                self.assertDenied(self.write(str(self.wt / rel), cwd=self.wt, project=self.wt), card)
+                self.assertDenied(self.sh(f"echo x > {rel}", cwd=self.wt, project=self.wt), card)
+
+    def test_a_worktree_with_its_own_instance_toml_is_its_own_workspace(self) -> None:
+        (self.wt / ".exocortex").mkdir()
+        (self.wt / ".exocortex" / "instance.toml").write_text(TOML_OK, encoding="utf-8")
+        for rel, card in self.FILES:
+            with self.subTest(file=rel):
+                self.assertDenied(self.write(str(self.wt / rel), cwd=self.wt, project=self.wt), card)
+                self.assertDenied(self.write(str(self.wt / rel), cwd=self.wt, project=self.ws), card)
+
+    def test_neighbouring_files_are_not_blocked(self) -> None:
+        w = self.wt.as_posix()
+        for rel in ("projects/alpha/inbox/todos.md", "inbox/todos.md.bak", "inbox/notes.md", "contexts/INDEX.md",
+                    "contexts/work_logs/old/INDEX.md", "contexts/work_logs/2026-03-10-alpha.md", ".exocortex/persona.toml",
+                    ".exocortex/instance.toml.bak", "projects/alpha/.exocortex/instance.toml", "todos.md"):
+            with self.subTest(file=rel):
+                self.assertIsNone(self.write(str(self.wt / rel), cwd=self.wt))
+                self.assertIsNone(self.sh(f"echo x > {rel}", cwd=self.wt))
+                self.assertIsNone(self.sh(f"echo x > {w}/{rel}", cwd=self.ws))
+        self.assertSilent(["cat inbox/todos.md", "grep -n ready inbox/todos.md", "cat .exocortex/instance.toml",
+                           "cp inbox/todos.md /tmp/todos.backup", "git log -- inbox/todos.md"], cwd=self.wt)
+
+    def test_a_repository_outside_the_workspace_is_not_judged(self) -> None:
+        linked = self.tmp / "linked"  # a linked worktree that is not inside the workspace
+        (linked / "inbox").mkdir(parents=True)
+        (linked / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        nested = self.ws / "projects" / "alpha"  # a plain repository inside the workspace
+        (nested / ".git").mkdir(parents=True)
+        for path in (linked / "inbox" / "todos.md", linked / ".exocortex" / "instance.toml",
+                     linked / "contexts" / "work_logs" / "INDEX.md", self.plain / "inbox" / "todos.md",
+                     nested / "inbox" / "todos.md"):
+            with self.subTest(path=str(path)):
+                self.assertIsNone(self.write(str(path), cwd=path.parent))
+                self.assertIsNone(self.write(str(path), cwd=path.parent, project=self.ws))
+                self.assertIsNone(self.sh(f"echo x > {path.as_posix()}", cwd=self.ws))
+
+    def test_the_other_cards_and_switches_are_unchanged(self) -> None:
+        self.assertDenied(self.sh("git reset --hard", cwd=self.wt), "G3")
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G7a", "G7b", "G8"]\n')
+        for rel, _ in self.FILES:
+            with self.subTest(file=rel):
+                self.assertIsNone(self.write(str(self.wt / rel), cwd=self.wt))
+                self.assertIsNone(self.sh(f"echo x > {rel}", cwd=self.wt))
 
 
 class Scope(GuardCase):
