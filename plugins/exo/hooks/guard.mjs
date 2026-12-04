@@ -426,6 +426,8 @@ const RAW_WRITE_VALUED = {
     "--refmap", "--negotiation-tip", "--filter", "--submodule-prefix", "--recurse-submodules-default",
   ],
 };
+// `git pull` takes fetch's options and merge's.
+RAW_WRITE_VALUED.pull = [...RAW_WRITE_VALUED.fetch, "-s", "--strategy", "-X", "--strategy-option", "--cleanup"];
 
 // `git branch` options that list, filter or edit settings of existing branches: no creation.
 const BRANCH_READS = [
@@ -470,11 +472,27 @@ function fetchWritesManaged(p) {
   });
 }
 
+// `git push` refspecs that name no branch but may carry managed ones: the matching refspec `:`
+// (every branch that already exists on both sides) and a glob <dst> that covers `content/` or
+// `project/` (`*`, `refs/heads/*`, `refs/*`, `pro*`); without `:` the <dst> is the <src>.
+// A <dst> outside refs/heads (tags, remote-tracking) is not a branch.
+function pushesManagedByGlob(spec) {
+  const body = spec.replace(/^\+/, "");
+  if (body === ":") return true;
+  const dst = heads(body.slice(body.indexOf(":") + 1).replace(/^refs\/(?!heads\/)/, ""));
+  if (!dst.includes("*")) return false;
+  const prefix = dst.slice(0, dst.indexOf("*"));
+  return "project/".startsWith(prefix) || "content/".startsWith(prefix);
+}
+
 function rawWritesManaged({ subject, args }) {
   const p = parseArgs(args, RAW_WRITE_VALUED[subject]);
   if (subject === "branch") return branchWritesManaged(p);
-  if (subject === "fetch") return fetchWritesManaged(p);
-  if (subject === "push" && p.has("--all", "--branches")) return true; // takes every local branch, managed ones too
+  if (subject === "fetch" || subject === "pull") return fetchWritesManaged(p);
+  if (subject === "push") {
+    if (p.has("--all", "--branches")) return true; // takes every local branch, managed ones too
+    if ([...p.operands, ...p.paths].slice(1).some(pushesManagedByGlob)) return true; // the first is the remote
+  }
   const onto = p.flags.get("--onto");
   return [...p.operands, ...(typeof onto === "string" ? [onto] : [])].some(namesManaged);
 }

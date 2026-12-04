@@ -249,6 +249,64 @@ class FetchAndPushAll(GuardCase):
         self.assertSilent(["git fetch origin main:project/alpha", "git push --all"])
 
 
+class PushGlobAndPull(GuardCase):
+    """G2 also reads a push refspec that is a glob or `:`, and `git pull <remote> <src>:<dst>`; only
+    guard.mjs is fed JSON, nothing here runs git."""
+
+    def test_push_glob_and_matching_refspecs_are_denied(self) -> None:
+        for command in (
+            "git push origin 'refs/heads/*:refs/heads/*'", "git push origin refs/heads/*", "git push origin '*:*'",
+            "git push origin refs/*:refs/*", "git push origin heads/*:heads/*", "git push origin '+refs/heads/*:refs/heads/*'",
+            "git push origin 'refs/heads/pro*:refs/heads/pro*'", "git push origin refs/heads/project/*:refs/heads/project/*",
+            "git push -u origin :", "git push origin :", "git push --dry-run origin ':'", "git push origin +:",
+            "git push origin tidy:tidy :", "git -C . push origin ':'", "echo ok; git push origin :",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("G2", self.ids(self.sh(command)))
+        # a force or a refspec with `+` is G6's as well, and still denied twice over
+        self.assertDenied(self.sh("git push origin '+refs/heads/*:refs/heads/*'"), "G2", "G6")
+
+    def test_everyday_pushes_pass(self) -> None:
+        self.assertSilent([
+            "git push", "git push origin", "git push origin main", "git push origin HEAD", "git push -u origin feature/tidy",
+            "git push origin tidy:tidy", "git push origin HEAD:refs/heads/feature/tidy", "git push --tags",
+            "git push origin 'refs/tags/*:refs/tags/*'", "git push origin 'refs/heads/feature/*:refs/heads/feature/*'",
+            "git push origin 'refs/heads/main:refs/heads/backup/main'", "git push origin 'refs/heads/*:refs/remotes/origin/*'",
+            "git push :", "git push -h origin :", "git push --help",
+        ])
+
+    def test_pull_into_a_managed_branch_needs_the_same_name_without_force(self) -> None:
+        for command in (
+            "git pull origin main:project/alpha", "git pull origin project/alpha:project/beta",
+            "git pull origin +project/alpha:project/alpha", "git pull -f origin project/alpha:project/alpha",
+            "git pull --rebase origin refs/heads/main:refs/heads/content/2026-03-10",
+            "git pull -s ours origin main:project/new", "git pull -X theirs origin main:project/new",
+            "git pull --depth=1 origin HEAD:project/new", "git pull origin :project/alpha", "git pull origin refs/heads/*:refs/heads/*",
+            "git -C . pull origin main:project/alpha", "echo ok; git pull origin main:project/alpha",
+        ):
+            with self.subTest(command=command):
+                self.assertDenied(self.sh(command), "G2")
+
+    def test_everyday_pulls_pass(self) -> None:
+        self.assertSilent([
+            "git pull", "git pull --ff-only", "git pull --rebase", "git pull origin", "git pull origin main",
+            "git pull --rebase origin main", "git pull -s ours origin main", "git pull origin project/alpha",
+            "git pull origin project/alpha:project/alpha", "git pull upstream content/2026-03-10:content/2026-03-10",
+            "git pull origin refs/heads/project/alpha:refs/heads/project/alpha", "git pull origin main:tidy",
+            "git pull origin +refs/heads/*:refs/remotes/origin/*", "git pull --all", "git pull --help", "git pull -h",
+        ])
+
+    def test_unsplittable_other_repository_and_disable(self) -> None:
+        self.assertDenied(self.sh('git pull origin main:project/alpha "unterminated'), "G2")
+        self.assertDenied(self.sh("git push origin : 'unterminated"), "G2")
+        other = self.tmp / "other"
+        (other / ".git").mkdir(parents=True)
+        self.assertSilent([f"git -C {other.as_posix()} pull origin main:project/alpha",
+                           f"git -C {other.as_posix()} push origin ':'"])
+        self.toml(f'{TOML_OK}[guard]\ndisable = ["G2"]\n')
+        self.assertSilent(["git pull origin main:project/alpha", "git push origin ':'", "git push origin 'refs/heads/*:refs/heads/*'"])
+
+
 class WorktreePaths(GuardCase):
     """G7a, G7b and G8 also judge a file inside a linked worktree that sits in the workspace
     (`.claude/worktrees/<x>`): the session was started in the main repository and then moved there."""
