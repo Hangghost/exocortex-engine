@@ -109,6 +109,7 @@ claude plugin install exo@exocortex-engine --scope project
 ```
 
 Setting up a workspace (Python dependency, executor, versions): [docs/exo-project.md](docs/exo-project.md#installing-in-a-workspace).
+Cutting a release (integration branch, CI, fast-forward, tag): [docs/RELEASING.md](docs/RELEASING.md).
 
 ## 周邊工具 (peripheral tools)
 
