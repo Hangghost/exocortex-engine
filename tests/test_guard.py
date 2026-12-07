@@ -296,6 +296,21 @@ class PushGlobAndPull(GuardCase):
             "git pull origin +refs/heads/*:refs/remotes/origin/*", "git pull --all", "git pull --help", "git pull -h",
         ])
 
+    def test_fetch_and_pull_prefix_glob_into_managed_branches(self) -> None:
+        for verb in ("fetch", "pull"):
+            for args in (
+                "origin '+refs/heads/pro*:refs/heads/pro*'", "-f origin 'refs/heads/pro*:refs/heads/pro*'",
+                "--force origin 'con*:con*'", "origin 'refs/heads/x*:refs/heads/pro*'", "origin 'refs/heads/*:refs/heads/con*'",
+                "origin '+p*:p*'", "origin '+refs/heads/project/al*:refs/heads/project/al*'",
+            ):
+                with self.subTest(verb=verb, args=args):
+                    self.assertDenied(self.sh(f"git {verb} {args}"), "G2")
+            self.assertSilent([f"git {verb} {args}" for args in (
+                "origin 'refs/heads/pro*:refs/heads/pro*'", "origin 'pro*:refs/heads/pro*'", "origin 'refs/heads/con*:con*'",
+                "origin '+refs/heads/x*:refs/heads/x*'", "origin '+refs/heads/feature/*:refs/heads/feature/*'",
+                "origin '+refs/tags/v*:refs/tags/v*'", "origin '+refs/heads/pro*:refs/remotes/origin/pro*'",
+            )])
+
     def test_unsplittable_other_repository_and_disable(self) -> None:
         self.assertDenied(self.sh('git pull origin main:project/alpha "unterminated'), "G2")
         self.assertDenied(self.sh("git push origin : 'unterminated"), "G2")

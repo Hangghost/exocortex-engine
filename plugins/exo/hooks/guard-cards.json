@@ -84,7 +84,13 @@
       "git pull --rebase origin refs/heads/main:refs/heads/content/2026-03-10",
       "git pull -s ours origin main:project/new",
       "git pull origin :project/alpha",
-      "git pull origin refs/heads/*:refs/heads/*"
+      "git pull origin refs/heads/*:refs/heads/*",
+      "git fetch origin '+refs/heads/pro*:refs/heads/pro*'",
+      "git fetch -f origin 'refs/heads/pro*:refs/heads/pro*'",
+      "git fetch origin 'refs/heads/x*:refs/heads/pro*'",
+      "git fetch origin '+refs/heads/con*:refs/heads/con*'",
+      "git fetch origin '+refs/heads/project/al*:refs/heads/project/al*'",
+      "git pull origin '+refs/heads/pro*:refs/heads/pro*'"
     ],
     "negative": [
       "git branch content/2026-03-10 origin/content/2026-03-10",
@@ -138,7 +144,10 @@
       "git pull -s ours origin content/2026-03-10:content/2026-03-10",
       "git pull origin main:tidy",
       "git pull origin +refs/heads/*:refs/remotes/origin/*",
-      "git pull --help"
+      "git pull --help",
+      "git fetch origin 'refs/heads/pro*:refs/heads/pro*'",
+      "git fetch origin '+refs/heads/feature/*:refs/heads/feature/*'",
+      "git pull origin 'refs/heads/pro*:refs/heads/pro*'"
     ]
   },
   {
