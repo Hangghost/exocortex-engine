@@ -5,7 +5,7 @@ argument-hint: "[<name>]"
 
 # /exo:next
 
-需要的引擎版本：`0.6.3`
+需要的引擎版本：`0.6.4`
 
 引數：`$ARGUMENTS`
 
