@@ -454,8 +454,18 @@ function branchWritesManaged(p) {
 // only as the fetch-back of the same-named branch (`project/<name>:project/<name>`, either side
 // also spelled refs/heads/…), and only without `+` or -f, so a diverged local branch is refused
 // rather than overwritten. A <dst> that is every local branch (`*`, `refs/heads/*`, `refs/*`) writes
-// the managed ones too. A refspec without `:` and a remote-tracking <dst> write no local branch.
+// the managed ones too; a narrower glob that can expand into them (`pro*`) is judged like a managed
+// name. A refspec without `:` and a remote-tracking <dst> write no local branch.
 const heads = (ref) => ref.replace(/^(?:refs\/)?heads\//, "");
+
+// True for a glob whose text before `*` can still grow into `content/…` or `project/…`. A glob that
+// already spells the whole directory (`project/al*`) is not one: the name patterns match it.
+function globReachesManaged(name) {
+  const star = name.indexOf("*");
+  if (star < 0) return false;
+  const prefix = name.slice(0, star);
+  return "project/".startsWith(prefix) || "content/".startsWith(prefix);
+}
 
 function fetchWritesManaged(p) {
   if (p.has("--all", "--multiple")) return false; // the operands are remotes, never refspecs
@@ -467,7 +477,7 @@ function fetchWritesManaged(p) {
     const src = heads(spec.slice(plus ? 1 : 0, colon));
     const dst = heads(spec.slice(colon + 1));
     if (dst === "*" || dst === "refs/*") return true;
-    if (!/^(?:content|project)\/./.test(dst)) return false;
+    if (!/^(?:content|project)\/./.test(dst) && !globReachesManaged(dst)) return false;
     return plus || forced || src !== dst;
   });
 }
@@ -479,10 +489,7 @@ function fetchWritesManaged(p) {
 function pushesManagedByGlob(spec) {
   const body = spec.replace(/^\+/, "");
   if (body === ":") return true;
-  const dst = heads(body.slice(body.indexOf(":") + 1).replace(/^refs\/(?!heads\/)/, ""));
-  if (!dst.includes("*")) return false;
-  const prefix = dst.slice(0, dst.indexOf("*"));
-  return "project/".startsWith(prefix) || "content/".startsWith(prefix);
+  return globReachesManaged(heads(body.slice(body.indexOf(":") + 1).replace(/^refs\/(?!heads\/)/, "")));
 }
 
 function rawWritesManaged({ subject, args }) {
