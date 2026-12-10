@@ -85,11 +85,57 @@ class WithoutIndexRowTests(RuleCase):
         self.git("branch", "project/nested/name", "main")
         self.assertEqual(self.found(self.RULE), [])
 
+    HEAD = "project/delta (local branch) has no row in projects/INDEX.md on main"
+
+    def row_on_branch(self) -> None:
+        """project/delta gets a commit whose INDEX has delta's row, as ``/exo:project new`` makes it."""
+        row = INDEX_ROW.format(name="delta", status="active")
+        text = INDEX7.replace("\n## Planned (Roadmap)", row + "\n## Planned (Roadmap)")
+        self.commit_on("project/delta", {"projects/INDEX.md": text, "projects/delta/PROJECT.md": "# Delta\n"})
+
+    def assert_read_only(self, command: str) -> str:
+        """The suggestion runs and changes no ref; returns its output."""
+        before = self.refs()
+        out = self.git(*command.split()[1:])
+        self.assertEqual(self.refs(), before)
+        return out
+
     def test_local_branch(self):
+        """Made with plain ``git branch``: no row anywhere, and land would be a noop."""
         self.git("branch", "project/delta", "main")
+        command = "git log --oneline main..project/delta"
+        message = self.assert_one(self.RULE, "warn", "project", "delta", suggest(command, False))
+        self.assertEqual(message, self.HEAD + "; the branch has no row either, so it was not made by "
+                         "/exo:project new; delete it locally and on the remote if unwanted, "
+                         "or set it up as a project yourself")
+        self.assert_read_only(command)
+        self.assertEqual(self.cli("land", "project", "delta", "m1", "--no-push").first, "result: noop")
+
+    def test_landable_branch_lands_and_the_finding_goes(self):
+        self.row_on_branch()
         message = self.assert_one(self.RULE, "warn", "project", "delta",
                                   suggest('/exo:project land project delta "<milestone>"'))
-        self.assertEqual(message, "project/delta (local branch) has no row in projects/INDEX.md on main")
+        self.assertEqual(message, self.HEAD)
+        p = self.cli("land", "project", "delta", "m1", "--no-push")
+        self.assertEqual((p.returncode, p.first), (0, "result: ok"), p.stdout)
+        self.assertEqual(self.found(self.RULE), [])
+
+    def test_row_removed_from_main_after_landing(self):
+        self.row_on_branch()
+        self.cli("land", "project", "delta", "m1", "--no-push")
+        self.commit_on("main", {"projects/INDEX.md": INDEX7})
+        self.git("reset", "-q", "--hard", "main")
+        command = "git log --oneline -5 main -- projects/INDEX.md"
+        message = self.assert_one(self.RULE, "warn", "project", "delta", suggest(command, False))
+        self.assertEqual(message, self.HEAD + "; it was landed and the row was later removed from main; "
+                         "restore the row to keep the project, or delete the branch")
+        self.assertEqual(len(self.assert_read_only(command).splitlines()), 3)
+        self.assertEqual(self.cli("land", "project", "delta", "m2", "--no-push").first, "result: noop")
+
+    def test_unreadable_index_on_the_branch_counts_as_no_row(self):
+        self.commit_on("project/delta", {"projects/INDEX.md": "no table here\n"})
+        self.assert_one(self.RULE, "warn", "project", "delta",
+                        suggest("git log --oneline main..project/delta", False))
 
     def test_the_index_on_main_decides(self):
         """A row on the project branch or in the checkout is not enough; one on main is."""

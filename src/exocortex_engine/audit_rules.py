@@ -35,6 +35,31 @@ def _project_branches(ctx: Any, prefix: str) -> set[str]:
     return {name for name in (r[len(prefix):] for r in _refs(ctx, prefix)) if NAME_RE.match(name)}
 
 
+def _tip_has_row(ctx: Any, tip: str, name: str) -> bool:
+    """Whether the INDEX at ``tip`` has a row for ``name``, read the way ``land project`` reads it."""
+    text = ctx.git.read_text(tip, index_md.INDEX_PATH)
+    try:
+        return text is not None and index_md.get_row_line(text, name) is not None
+    except index_md.IndexError_:
+        return False
+
+
+def _local_cause(ctx: Any, name: str) -> tuple[str, Suggest]:
+    """Why the local ``project/<name>`` lacks a row on main, and a suggestion that works for that cause:
+    land adds the row only from the branch tip and does nothing once the tip is in main."""
+    main, branch = short_ref(ctx.main), f"project/{name}"
+    tip, main_tip = ctx.git.rev(project_ref(name)), ctx.git.rev(ctx.main)
+    if not _tip_has_row(ctx, tip, name):
+        return ("the branch has no row either, so it was not made by /exo:project new; "
+                "delete it locally and on the remote if unwanted, or set it up as a project yourself",
+                Suggest(f"git log --oneline {main}..{branch}", mutates=False))
+    if main_tip and ctx.git.is_ancestor(tip, main_tip):
+        return (f"it was landed and the row was later removed from {main}; "
+                "restore the row to keep the project, or delete the branch",
+                Suggest(f"git log --oneline -5 {main} -- {index_md.INDEX_PATH}", mutates=False))
+    return "", Suggest(f'/exo:project land project {name} "<milestone>"', mutates=True)
+
+
 def project_branch_without_index_row(ctx: Any) -> Iterator[Finding]:
     rule, remote = "project-branch-without-index-row", ctx.git.remote
     local = _project_branches(ctx, "refs/heads/project/")
@@ -43,13 +68,14 @@ def project_branch_without_index_row(ctx: Any) -> Iterator[Finding]:
     rows = {row.get("name") for row in index_md.rows(text)} if text is not None else set()
     for name in sorted((local | tracked) - rows):
         if name in local:
-            where, command = "local branch", f'/exo:project land project {name} "<milestone>"'
+            where, (cause, suggest) = "local branch", _local_cause(ctx, name)
         else:
-            where, command = f"on {remote} only", f"git branch project/{name} {remote}/project/{name}"
+            where, cause = f"on {remote} only", ""
+            suggest = Suggest(f"git branch project/{name} {remote}/project/{name}", mutates=True)
+        message = f"project/{name} ({where}) has no row in {index_md.INDEX_PATH} on {short_ref(ctx.main)}"
         yield Finding(
             rule=rule, severity="warn", subject=Subject("project", name),
-            message=f"project/{name} ({where}) has no row in {index_md.INDEX_PATH} on {short_ref(ctx.main)}",
-            suggest=Suggest(command, mutates=True),
+            message=f"{message}; {cause}" if cause else message, suggest=suggest,
         )
 
 
