@@ -51,7 +51,7 @@ JSON keys (`--json`; also `result`, `command`, `messages`):
 | `worktree` | `{branch, clean, to_commit, deletes[], waiting, not_handled[], refused[], plan}`: the dirty paths classified as `content status` does; `plan` is the same object `content status --json` prints (`targets`, `waiting`, `other`, `unlanded`). `clean` counts every dirty path, untracked and unhandled ones too |
 | `content_branches[]` | oldest first, local ∪ remote `content/<YYYY-MM-DD>` (other names ignored): `{date, branch, location: local\|remote\|both, tips_match, commits, landed, past}`. `commits` is the number of commits main lacks; `landed` is true when landing would bring nothing main lacks (generated indexes ignored); `past` is `date < today`; `tips_match` is set only for `both` |
 | `projects[]` | open projects: `projects/INDEX.md` rows on main that are not `completed`/`archived`, plus local `project/*` branches without a row; sorted by name |
-| `projects[].progress` | `{branch, last_project_md_commit, commits_since_project_md, update_day, commits_since_update, uncommitted, today_worklog, today_worklog_on[], has_progress}` (below) |
+| `projects[].progress` | `{branch, last_project_md_commit, commits_since_project_md, update_day, commits_since_update, uncommitted, uncommitted_since_update, today_worklog, today_worklog_on[], has_progress}` (below) |
 | `projects[].milestone` | `{ahead, last_landed, last_landed_commit, days_since_landed, substantive, substantive_paths[], recommend, triggers[], reasons[]}` (below) |
 | `findings[]` | health-check findings (below) |
 | `audit` | `{rules, engine_rules, workspace_rules, workspace: {state, error}}` (see [Findings](#findings)) |
@@ -83,11 +83,19 @@ its commit, the tip as its parent and the files as `Exo-Pending:` trailers
   Without an update commit (`new`, then hand edits) it equals `commits_since_project_md`:
   every commit counts.
 - `uncommitted`: working-tree paths that would go to `project/<name>`.
-- `today_worklog_on`: where today's work_log exists (`content/<today>`, `main`).
-- `has_progress`: `commits_since_update > 0 or uncommitted > 0`. `/exo:eod` also skips a
-  project whose `today_worklog_on` is not empty (updated today), so it asks about work done
-  after an update from the next day on. The text output's `progress N commit(s)` prints
-  `commits_since_update`, so it agrees with `has_progress`; `--json` carries both counts.
+- `uncommitted_since_update`: those of them the update had not seen, by the rule of
+  `commits_since_update`: a path that is not a snapshot, whose working-tree content (or
+  deletion) is not what the update recorded. A file the update saw and nobody changed since
+  does not count; a further edit, a new file, or a recorded deletion brought back does.
+  Without an update commit it equals `uncommitted`.
+- `today_worklog_on`: where today's work_log exists (`content/<today>`, `main`). Information
+  only: `/exo:eod` notes "updated today" in its report, it does not filter on it.
+- `has_progress`: `commits_since_update > 0 or uncommitted_since_update > 0`. This is all
+  `/exo:eod` reads to decide whether to ask about a project: a second run the same day does
+  not ask again, as everything the first run's update saw is covered, while work done after
+  it is asked about that evening. The text output's `progress N commit(s)` prints
+  `commits_since_update`, and `N uncommitted` adds `(M since the update)` when the two
+  counts differ, so it agrees with `has_progress`; `--json` carries every count.
 
 Limits: an update commit of engine 0.5.0 or older records no files, so every later commit
 with material counts, its closing commit included (once, until the next update). Only the
