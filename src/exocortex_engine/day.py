@@ -111,18 +111,26 @@ def _main(ctx: Ctx) -> dict[str, Any]:
     return {"branch": short_ref(ctx.main), "local": local, "remote": remote, **_relation(ctx, local, remote)}
 
 
-def _worktree(ctx: Ctx) -> tuple[dict[str, Any], dict[str, int]]:
-    """Dirty summary, classified as ``content status`` does; plus uncommitted paths per project."""
+Uncommitted = tuple[int, dict[str, Optional[str]]]
+
+
+def _worktree(ctx: Ctx) -> tuple[dict[str, Any], dict[str, Uncommitted]]:
+    """Dirty summary, classified as ``content status`` does; plus, per project, the number
+    of uncommitted paths and ``{path: working-tree blob id, None for a deletion}`` of its
+    files among them."""
     top = toplevel(ctx)
     head = _head_branch(top)
     plan = make_plan(top, (), write=False)
     data = plan_data(plan)
     deletes = [p for t in data["targets"] for p in t["deletes"]]
     to_commit = sum(len(t["writes"]) + len(t["deletes"]) for t in data["targets"])
-    per_project: dict[str, int] = {}
-    for t in data["targets"]:
-        if t["branch"].startswith("project/"):
-            per_project[t["branch"].split("/", 1)[1]] = len(t["writes"]) + len(t["deletes"])
+    blobs = {i.path: i.blob for i in plan.items}
+    per_project: dict[str, Uncommitted] = {}
+    for t in plan.targets:
+        branch = short_ref(t.ref)
+        if branch.startswith("project/"):
+            files = {**{p: blobs[p] for p in t.writes if p in blobs}, **{p: None for p in t.deletes}}
+            per_project[branch.split("/", 1)[1]] = (len(t.writes) + len(t.deletes), files)
     summary = {
         "branch": short_ref(head) if head else None,
         "clean": not top.git.dirty_paths(top.git.repo),
@@ -253,18 +261,28 @@ def _new_work(ctx: Ctx, name: str, update: str, tip: str, pending: dict[str, Opt
     return len(found)
 
 
-def _progress(ctx: Ctx, name: str, uncommitted: int) -> dict[str, Any]:
+def _new_files(name: str, files: dict[str, Optional[str]], pending: dict[str, Optional[str]]) -> int:
+    """Uncommitted paths the update had not seen: ``_new_work``'s rule applied to the
+    working tree (a path that is not a snapshot, holding other content than recorded)."""
+    return sum(1 for path, blob in files.items() if _is_material(name, path) and pending.get(path, "") != blob)
+
+
+def _progress(ctx: Ctx, name: str, worktree: Uncommitted) -> dict[str, Any]:
     pref = project_ref(name)
     tip = ctx.git.rev(pref)
     today_path = worklog.worklog_path(ctx.today, name)
     today_on = [short_ref(r) for r in (content_ref(ctx.today), ctx.main)
                 if ctx.git.rev(r) and ctx.git.read_bytes(r, today_path) is not None]
     last, since, after_update, update_day = None, None, None, None
+    uncommitted, files = worktree
+    new_uncommitted = uncommitted
     if tip is not None:
         last = ctx.git.run("log", "-1", "--format=%H", tip, "--", project_md.project_path(name)).strip() or None
         since = _count(ctx, last, tip) if last else _count(ctx, ctx.main, tip)
         update, update_day, pending = _last_update(ctx, name, tip)
         after_update = _new_work(ctx, name, update, tip, pending) if update else since
+        if update:
+            new_uncommitted = _new_files(name, files, pending)
     return {
         "branch": short_ref(pref) if tip else None,
         "last_project_md_commit": last,
@@ -272,9 +290,10 @@ def _progress(ctx: Ctx, name: str, uncommitted: int) -> dict[str, Any]:
         "update_day": update_day,
         "commits_since_update": after_update,
         "uncommitted": uncommitted,
+        "uncommitted_since_update": new_uncommitted,
         "today_worklog": today_path,
         "today_worklog_on": today_on,
-        "has_progress": bool(after_update) or uncommitted > 0,
+        "has_progress": bool(after_update) or new_uncommitted > 0,
     }
 
 
@@ -330,7 +349,7 @@ def survey_data(ctx: Ctx, fetch: bool = False, registry: Optional[audit.Registry
     findings: list[Finding] = []
     branches = content_branches(ctx, findings)
     projects = [
-        {"name": name, "status": status, "progress": _progress(ctx, name, per_project.get(name, 0)),
+        {"name": name, "status": status, "progress": _progress(ctx, name, per_project.get(name, (0, {}))),
          "milestone": _milestone(ctx, name)}
         for name, status in _project_names(ctx, main_tip)
     ]
@@ -372,7 +391,10 @@ def cmd_survey(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
     for p in data["projects"]:
         pr, ms = p["progress"], p["milestone"]
         line = f"- {p['name']}: progress {pr['commits_since_update']} commit(s)"
-        line += f", {pr['uncommitted']} uncommitted" if pr["uncommitted"] else ""
+        if pr["uncommitted"]:
+            line += f", {pr['uncommitted']} uncommitted"
+            if pr["uncommitted_since_update"] != pr["uncommitted"]:
+                line += f" ({pr['uncommitted_since_update']} since the update)"
         line += f"; ahead {ms['ahead']}"
         if ms["recommend"]:
             line += "; milestone recommended: " + "; ".join(ms["reasons"])

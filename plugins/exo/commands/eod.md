@@ -52,7 +52,7 @@ argument-hint: "[--unattended] [--allow commit,land,push]"
 
 ## 3. 逐專案 update（只在有人時）＋ 4. 一題教訓
 
-「有進度」＝ `projects[].progress.has_progress == true` 且 `today_worklog_on` 為空（今天已寫過 work_log 的專案算已更新，列入報告的「已跳過」並註明「今天已更新」；這也讓同一天第二次 eod 不再重問）。
+「有進度」＝ `projects[].progress.has_progress == true`，不另看今天有沒有寫過 work_log。同一天第二次 eod 不重問由引擎保證：最近一次 update 看過的內容（含它記下的未提交檔，之後才提交也一樣）不算進度，只有之後的新工作才算（見 `docs/exo-day.md` 的 Progress）。今天已更新、之後又有新工作的專案照常問，`apply` 會在今天的 work_log 追加一段 `## HH:MM`。
 
 **無人**：兩步都跳過，即使有 `--allow` 也不做：進展是第一人稱，不以空答案或只依 commit 代寫 work_log。有進度的專案列入報告的「無人值守而未做」。
 
@@ -100,7 +100,7 @@ argument-hint: "[--unattended] [--allow commit,land,push]"
 1. （停下時在最頂端）停在第幾步、原因、缺的旗標、可複製的重跑指令。
 2. **已落地**：日期與 commit；milestone 的專案與描述。
 3. **已更新專案**：專案與寫入的 commit。
-4. **已跳過專案（無進度）**。
+4. **已跳過專案（無進度）**：`progress.today_worklog_on` 非空的專案附註「今天已更新」。
 5. **無人值守而未做**：被跳過的步驟與涉及的專案（update、教訓、milestone）；隔天 `/exo:onboard` 會再呈現。
 6. **待手動處理**：遠端獨有的分支（附取回指令）、分歧、push 失敗、不歸 `/exo:content` 管的路徑、失敗的專案。
 7. **稽核（收尾後量測）**：照 `/exo:onboard` 第 7 步的呈現規則（稽核行與去重；`suggest` 只印出）。

@@ -262,7 +262,8 @@ class SurveyTests(DayCase):
         self.assertIn("- alpha: progress 1 commit(s)", p.stdout)
 
     def test_closing_commit_after_midnight_is_not_progress(self):
-        """Update at 23:58, closing commit at 00:01 the next day."""
+        """Update at 23:58, closing commit at 00:01 the next day (acceptance S9 of the
+        same-day ``/exo:eod`` change)."""
         self.write("projects/alpha/report.md", "the day's work\n")
         self.update(env=self.at(f"{DAY}T23:58"))
         self.commit_pending("projects/alpha/report.md", at=f"{TOMORROW}T00:01", today=TOMORROW)
@@ -396,6 +397,123 @@ class SurveyTests(DayCase):
         self.commit_content("projects/alpha/context/n1.md")
         pr = self.survey()["projects"][0]["progress"]
         self.assertEqual((pr["commits_since_update"], pr["update_day"], pr["has_progress"]), (1, None, True))
+
+    # ---- /exo:eod the same day after an update: acceptance S1-S10 ----
+    # (S9 is test_closing_commit_after_midnight_is_not_progress above)
+
+    def pr(self, today: str = DAY) -> dict:
+        return self.survey(today=today)["projects"][0]["progress"]
+
+    @staticmethod
+    def eod_step(heading: str) -> str:
+        """The text of ``/exo:eod``'s section starting with ``heading`` (up to the next ``## ``)."""
+        text = (Path(__file__).resolve().parents[1] / "plugins/exo/commands/eod.md").read_text(encoding="utf-8")
+        start = text.index(f"\n{heading}")
+        end = text.find("\n## ", start + 1)
+        return text[start:end if end != -1 else len(text)]
+
+    def asked(self, pr: dict) -> bool:
+        """Whether ``/exo:eod`` step 3 asks about the project: its progress rule is
+        ``has_progress`` alone (no filter on today's work_log)."""
+        rule = next(ln for ln in self.eod_step("## 3.").splitlines() if ln.startswith("「有進度」"))
+        self.assertIn("has_progress", rule)
+        self.assertNotIn("today_worklog_on", rule)
+        return pr["has_progress"]
+
+    def test_eod_s1_work_committed_after_a_noon_update_is_asked_the_same_day(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.commit_work("projects/alpha/more.md", "afternoon\n", at=f"{DAY}T15:00")
+        pr = self.pr()
+        self.assertEqual(pr["today_worklog_on"], [f"content/{DAY}"])  # updated today
+        self.assertEqual((pr["commits_since_update"], pr["uncommitted_since_update"]), (1, 0))
+        self.assertTrue(self.asked(pr))
+
+    def test_eod_s2_second_eod_after_the_first_closed_the_day_is_not_asked(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.commit_work("projects/alpha/more.md", "afternoon\n", at=f"{DAY}T15:00")
+        self.write("projects/alpha/late.md", "evening\n")
+        self.update(env=self.at(f"{DAY}T18:00"))  # first eod: update, then the closing commit
+        self.commit_pending("projects/alpha/late.md", at=f"{DAY}T18:05")
+        pr = self.pr()
+        self.assertEqual((pr["commits_since_update"], pr["uncommitted"], pr["uncommitted_since_update"]), (0, 0, 0))
+        self.assertTrue(pr["today_worklog_on"])
+        self.assertFalse(self.asked(pr))
+        report = self.eod_step("## 9.")
+        skipped = next(ln for ln in report.splitlines() if "已跳過專案（無進度）" in ln)
+        self.assertIn("今天已更新", skipped)
+        self.assertIn("today_worklog_on", skipped)
+
+    def test_eod_s3_files_pending_at_the_first_eod_then_committed_are_not_asked_again(self):
+        self.write("projects/alpha/report.md", "the day's work\n")
+        self.update(env=self.at(f"{DAY}T17:00"))
+        self.commit_pending("projects/alpha/report.md", at=f"{DAY}T17:05")
+        pr = self.pr()
+        self.assertEqual((pr["commits_since_update"], pr["uncommitted_since_update"]), (0, 0))
+        self.assertFalse(self.asked(pr))
+
+    def test_eod_s4_file_seen_by_the_update_and_left_uncommitted_is_not_asked(self):
+        self.write("projects/alpha/report.md", "seen at noon\n")
+        self.update(env=self.at(f"{DAY}T12:00"))
+        pr = self.pr()
+        self.assertEqual((pr["uncommitted"], pr["uncommitted_since_update"]), (1, 0))  # raw count keeps its meaning
+        self.assertFalse(self.asked(pr))
+        p = self.day("survey")
+        self.assertIn("- alpha: progress 0 commit(s), 1 uncommitted (0 since the update);", p.stdout)
+
+    def test_eod_s5_file_changed_again_after_the_update_is_asked(self):
+        self.write("projects/alpha/report.md", "seen at noon\n")
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.write("projects/alpha/report.md", "seen at noon\nchanged in the afternoon\n")
+        pr = self.pr()
+        self.assertEqual((pr["uncommitted"], pr["uncommitted_since_update"]), (1, 1))
+        self.assertTrue(self.asked(pr))
+
+    def test_eod_s6_new_uncommitted_file_after_the_update_is_asked(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.write("projects/alpha/new.md", "afternoon, not committed\n")
+        pr = self.pr()
+        self.assertEqual((pr["commits_since_update"], pr["uncommitted_since_update"]), (0, 1))
+        self.assertTrue(self.asked(pr))
+
+    def test_eod_s7_snapshots_alone_after_the_update_are_not_asked(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.write("projects/alpha/ROADMAP.yaml", "project: alpha\n")
+        pr = self.pr()
+        self.assertEqual((pr["uncommitted"], pr["uncommitted_since_update"]), (1, 0))
+        self.assertFalse(self.asked(pr))
+        self.git("switch", "-q", "project/alpha")  # committed: a roadmap and a PROJECT.md hand edit
+        self.git("add", "projects/alpha/ROADMAP.yaml")
+        self.git("commit", "-q", "-m", "roadmap")
+        md = (self.ws / "projects/alpha/PROJECT.md").read_text(encoding="utf-8")
+        self.write("projects/alpha/PROJECT.md", md + "\nhand edit\n")
+        self.git("commit", "-q", "-am", "hand edit")
+        self.git("switch", "-q", "main")
+        pr = self.pr()
+        self.assertEqual((pr["commits_since_update"], pr["uncommitted_since_update"]), (0, 0))
+        self.assertFalse(self.asked(pr))
+
+    def test_eod_s8_recorded_deletion_is_not_asked_until_the_file_comes_back(self):
+        self.seed("projects/alpha/old.md")
+        (self.ws / "projects/alpha/old.md").unlink()
+        self.update(env=self.at(f"{DAY}T12:00"))  # records the deletion
+        pr = self.pr()
+        self.assertEqual((pr["uncommitted"], pr["uncommitted_since_update"]), (1, 0))
+        self.assertFalse(self.asked(pr))
+        self.write("projects/alpha/old.md", "written again\n")
+        pr = self.pr()
+        self.assertEqual((pr["uncommitted"], pr["uncommitted_since_update"]), (1, 1))
+        self.assertTrue(self.asked(pr))
+
+    def test_eod_s10_unattended_still_neither_asks_nor_writes(self):
+        self.update(env=self.at(f"{DAY}T12:00"))
+        self.commit_work("projects/alpha/more.md", "afternoon\n", at=f"{DAY}T15:00")
+        self.assertTrue(self.asked(self.pr()))  # has progress, as in S1
+        step = self.eod_step("## 3.")
+        self.assertIn("**無人**：兩步都跳過", step)
+        self.assertIn("有進度的專案列入報告的「無人值守而未做」", step)
+        before = self.frozen()
+        self.pr()
+        self.assertEqual(self.frozen(), before)
 
     def test_registered_rules_in_process(self):
         reg = audit.Registry()
