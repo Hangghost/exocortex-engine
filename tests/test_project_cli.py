@@ -374,7 +374,7 @@ class LandTests(WorkspaceCase):
         ref, extra = "content/2026-03-10", "contexts/work_logs/2026-03-10_other.md"
         other = self.tmp / "other"
         self.run_git(self.tmp, "clone", "-q", "-b", ref, str(self.remote), str(other))
-        (other / extra).write_text("only on the remote\n", encoding="utf-8")
+        (other / extra).write_bytes(b"only on the remote\n")  # no CRLF on Windows
         self.run_git(other, "add", "-A")
         self.run_git(other, "commit", "-q", "-m", "from another clone")
         self.run_git(other, "push", "-q", "origin", ref)
