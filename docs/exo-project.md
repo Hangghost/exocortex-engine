@@ -80,6 +80,10 @@ and replaces only that project's row in `main`'s INDEX, so rows added by other p
 the meantime never conflict. `land content` does the same path-by-path squash for every path
 the content branch changed.
 
+`land content` deletes the remote branch only if every commit on it was part of what landed. If
+the remote has commits this clone lacks, it is kept (`push delete …: skipped: …`); the next
+`day survey` lists it as `content-branch-remote-only` with the command to take it back.
+
 ## CLI
 
 ```
@@ -95,7 +99,7 @@ the content branch changed.
 
 Common options (after the sub-command): `--repo PATH`, `--main BRANCH` (default `main`),
 `--remote NAME` (default `origin`), `--no-push`, `--json`, `--today YYYY-MM-DD`,
-`--now HH:MM`.
+`--now HH:MM`. `--repo` and the current directory may be a sub-directory of the working tree.
 
 The first output line is machine-readable: `result: ok|noop|rejected|error|usage-error`
 (`version` prints `version: x.y.z` and `contract: 1`). Exit codes: `0` success, `1` refused

@@ -594,6 +594,26 @@ class Git:
         msg = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         return "failed: " + (msg[-1] if msg else f"exit {proc.returncode}")
 
+    def delete_remote_branch(self, ref: str, landed: str) -> str:
+        """Delete ``ref`` on the remote if every commit on it is in ``landed``; never raises.
+
+        A remote tip behind ``landed`` (commits that were never pushed) is deleted too. One with
+        commits ``landed`` lacks, pushed from another clone, is kept. The lease covers a push
+        that arrives between the check and the delete. Returns what :meth:`push` returns."""
+        if not self.has_remote():
+            return "skipped: not on remote"
+        proc = self.run_bytes("ls-remote", "--heads", self.remote, ref, check=False)
+        if proc.returncode == 0:
+            rows = [line.split("\t", 1) for line in proc.stdout.decode("utf-8", "replace").splitlines()]
+            remote_tip = next((r[0] for r in rows if len(r) == 2 and r[1] == ref), None)
+        else:
+            remote_tip = self.rev(f"refs/remotes/{self.remote}/{short_ref(ref)}")
+        if remote_tip is None:
+            return "skipped: not on remote"
+        if not self.is_ancestor(remote_tip, landed):  # also when this clone lacks the commit
+            return f"skipped: {self.remote}/{short_ref(ref)} has commits that were not landed; kept"
+        return self.push(f"--force-with-lease={ref}:{remote_tip}", f":{ref}")
+
 
 def three_way_changes(
     git: Git, base: Optional[str], ours: str, theirs: str, pathspec: Sequence[str] = ()

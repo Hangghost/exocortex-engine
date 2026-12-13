@@ -540,8 +540,7 @@ def cmd_land_content(ctx: Ctx, out: Out, a: argparse.Namespace) -> None:
         push_refs(ctx, out, ctx.main)
     main_pushed = not commit or out.data.get("push", {}).get(short_ref(ctx.main)) == "pushed"
     if ctx.push and main_pushed:
-        exists, _ = ctx.git.remote_has_branch(cref)
-        res = ctx.git.push(f":{cref}") if exists else "skipped: not on remote"
+        res = ctx.git.delete_remote_branch(cref, tip)
     else:
         res = "disabled" if not ctx.push else f"skipped: {short_ref(ctx.main)} was not pushed"
     out.data.setdefault("push", {})[f"delete {short_ref(cref)}"] = res
@@ -712,6 +711,10 @@ def run(args: argparse.Namespace, key: str, handlers: dict) -> int:
             raise UsageError(f"--now must be HH:MM: {now!r}")
         if not git.ok("rev-parse", "--git-dir"):
             raise UsageError(f"not a git repository: {args.repo}")
+        # ls-tree and pathspecs are relative to the directory git runs in, diff output is not:
+        # from a sub-directory the two never match and unlanded work looks landed.
+        if git.ok("rev-parse", "--show-toplevel"):  # fails in a bare repository
+            git = Git(Path(git.run("rev-parse", "--show-toplevel").strip()), remote=args.remote)
         ws = instance_contract(git)
         if ws is not None and ws > CONTRACT:
             raise Refused(

@@ -349,6 +349,64 @@ class LandTests(WorkspaceCase):
         self.assertFalse((self.ws / "contexts").exists())
         self.assertIn("update-ref", p.stdout)
 
+    def test_land_from_a_subdirectory(self):
+        wl = "contexts/work_logs/2026-03-10_alpha_update.md"
+        sub = self.ws / "projects"
+        for how, args, cwd in (("cwd", (), sub), ("--repo", ("--repo", str(sub)), self.tmp)):
+            with self.subTest(how=how):
+                self._apply()  # the work_log exists only on the content branch
+                section = self.show("content/2026-03-10", wl)
+                p = self.cli("land", "content", *args, cwd=cwd)
+                self.assertEqual((p.returncode, p.first), (0, "result: ok"), p.stdout)
+                self.assertEqual(self.show("main", wl), section)
+                self.assertEqual(self.rev("main", self.remote), self.rev("main"))
+                self.assertIsNone(self.rev("content/2026-03-10"))
+                self.assertIsNone(self.rev("content/2026-03-10", self.remote))
+                tip_md = self.show("project/alpha", "projects/alpha/PROJECT.md")
+                p = self.cli("land", "project", "alpha", "m1", *args, cwd=cwd)
+                self.assertEqual((p.returncode, p.first), (0, "result: ok"), p.stdout)
+                self.assertEqual(self.show("main", "projects/alpha/PROJECT.md"), tip_md)
+                self.git("reset", "-q", "--hard", "main~2")  # main without the two landings
+                self.git("push", "-q", "--force", "origin", "main")
+
+    def test_land_content_keeps_a_remote_branch_with_commits_this_clone_lacks(self):
+        self._apply()
+        ref, extra = "content/2026-03-10", "contexts/work_logs/2026-03-10_other.md"
+        other = self.tmp / "other"
+        self.run_git(self.tmp, "clone", "-q", "-b", ref, str(self.remote), str(other))
+        (other / extra).write_text("only on the remote\n", encoding="utf-8")
+        self.run_git(other, "add", "-A")
+        self.run_git(other, "commit", "-q", "-m", "from another clone")
+        self.run_git(other, "push", "-q", "origin", ref)
+        newer = self.rev(ref, self.remote)
+        for fetched in (False, True):  # the newer commit is unknown here, then known
+            with self.subTest(fetched=fetched):
+                if fetched:
+                    self.git("fetch", "-q", "origin")
+                    self.git("branch", ref, f"{newer}~1")
+                p = self.cli("land", "content")
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertIn(f"push delete {ref}: skipped: origin/{ref} has commits", p.stdout)
+                self.assertIsNone(self.rev(ref))
+                self.assertEqual(self.rev(ref, self.remote), newer)
+        # the way back: take the remote branch and land it too
+        self.git("branch", ref, f"origin/{ref}")
+        p = self.cli("land", "content")
+        self.assertEqual((p.returncode, p.first), (0, "result: ok"), p.stdout)
+        self.assertEqual(self.show("main", extra), "only on the remote\n")
+        self.assertIsNone(self.rev(ref, self.remote))
+
+    def test_land_content_deletes_a_remote_branch_that_is_only_behind(self):
+        self._apply()
+        p = self.cli("update", "alpha", "apply", "--project-md", self.tmpfile("p.md", alpha_md()),
+                     "--worklog-section", self.tmpfile("s.md", SECTION), "--no-push", now="10:30")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertNotEqual(self.rev("content/2026-03-10", self.remote), self.rev("content/2026-03-10"))
+        p = self.cli("land", "content")
+        self.assertEqual((p.returncode, p.first), (0, "result: ok"), p.stdout)
+        self.assertIn("push delete content/2026-03-10: pushed", p.stdout)
+        self.assertIsNone(self.rev("content/2026-03-10", self.remote))
+
     def test_land_content_missing_branch(self):
         p = self.cli("land", "content", "2026-03-01")
         self.assertEqual(p.returncode, 1)

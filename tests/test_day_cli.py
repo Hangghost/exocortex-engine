@@ -70,6 +70,12 @@ class DayCase(WorkspaceCase):
 
 
 class SurveyTests(DayCase):
+    def test_unlanded_branch_is_not_landed_from_a_subdirectory(self):
+        self.commit_content("contexts/work_logs/a.md")
+        branches = self.survey()["content_branches"]
+        self.assertFalse(branches[0]["landed"])
+        self.assertEqual(self.survey("--repo", str(self.ws / "projects"))["content_branches"], branches)
+
     def test_clean_baseline(self):
         s = self.survey()
         self.assertEqual(s["result"], "ok")
